@@ -1,24 +1,66 @@
-file,truth
-recordings/20260921-115736.wav,play the music
-recordings/20260921-115803.wav,Play the music
-recordings/20260921-120226.wav,Open Spotify
-recordings/20260921-120233.wav,Play the music
-recordings/20260921-120249.wav,what's playing
-recordings/20260921-120256.wav,next song
-recordings/20260921-120305.wav,what's on my calendar
-recordings/20260921-120315.wav,what's in my clipboard
-recordings/20260921-120325.wav,What files are in my downloads
-recordings/20260921-121040.wav,What files are in my downloads
-recordings/20260921-121106.wav,Open notes
-recordings/20260921-121115.wav,Play the music
-recordings/20260921-121324.wav,Open notes
-recordings/20260921-121333.wav,Pause
-recordings/20260921-121338.wav,What's playing
-recordings/20260921-121345.wav,Open Lena Music
-recordings/20260921-130355.wav,Fire up Safari
-recordings/20260921-130403.wav,Turn the volume up
-recordings/20260921-130416.wav,Turn the volume up
-recordings/20260921-130424.wav,Open Spotify
-recordings/20260921-130816.wav,Turn the volume up
-recordings/20260921-130822.wav,Pause
-recordings/20260921-130829.wav,Open Spotify
+file,truth,category
+evalset/20260921-115736.wav,play the music,clean
+evalset/20260921-115803.wav,Play the music,clean
+evalset/20260921-120226.wav,Open Spotify,clean
+evalset/20260921-120233.wav,Play the music,clean
+evalset/20260921-120249.wav,what's playing,clean
+evalset/20260921-120256.wav,next song,clean
+evalset/20260921-120305.wav,what's on my calendar,clean
+evalset/20260921-120315.wav,what's in my clipboard,clean
+evalset/20260921-120325.wav,What files are in my downloads,clean
+evalset/20260921-121040.wav,What files are in my downloads,clean
+evalset/20260921-121106.wav,Open notes,clean
+evalset/20260921-121115.wav,Play the music,clean
+evalset/20260921-121324.wav,Open notes,clean
+evalset/20260921-121333.wav,Pause,clean
+evalset/20260921-121338.wav,What's playing,clean
+evalset/20260921-121345.wav,Open Lena Music,clean
+evalset/20260921-130355.wav,Fire up Safari,clean
+evalset/20260921-130403.wav,Turn the volume up,clean
+evalset/20260921-130416.wav,Turn the volume up,clean
+evalset/20260921-130424.wav,Open Spotify,clean
+evalset/20260921-130816.wav,Turn the volume up,clean
+evalset/20260921-130822.wav,Pause,clean
+evalset/20260921-130829.wav,Open Spotify,clean
+evalset/adv-homophone-01.wav,open nodes,homophone
+evalset/adv-homophone-02.wav,play the mew sick,homophone
+evalset/adv-homophone-03.wav,pause the cause,homophone
+evalset/adv-homophone-04.wav,next sonnet,homophone
+evalset/adv-homophone-05.wav,what's clipping,homophone
+evalset/adv-homophone-06.wav,open the colander,homophone
+evalset/adv-partial-07.wav,open Spoti,partial
+evalset/adv-partial-08.wav,play the mu,partial
+evalset/adv-partial-09.wav,what's on my cal,partial
+evalset/adv-partial-10.wav,ne,partial
+evalset/adv-mumble-11.wav,open Spotify,mumble
+evalset/adv-mumble-12.wav,what's playing,mumble
+evalset/adv-mumble-13.wav,next song,mumble
+evalset/adv-mumble-14.wav,what files are in my downloads,mumble
+evalset/adv-fast-15.wav,open Spotify play the music,fast
+evalset/adv-fast-16.wav,what's on my calendar today,fast
+evalset/adv-distance-17.wav,open Spotify,distance
+evalset/adv-distance-18.wav,what's playing,distance
+evalset/adv-noise-19.wav,open notes,noise
+evalset/adv-noise-20.wav,pause,noise
+evalset/adv-noise-21.wav,what's in my clipboard,noise
+evalset/adv-trailing-22.wav,pause,trailing
+evalset/adv-trailing-23.wav,open notes,trailing
+evalset/adv-nonspeech-24.wav,,nonspeech
+evalset/adv-nonspeech-25.wav,,nonspeech
+evalset/adv-nonspeech-26.wav,,nonspeech
+evalset/clean-20261008-01.wav,pause,clean
+evalset/clean-20261008-02.wav,open notes,clean
+evalset/clean-20261008-03.wav,next song,clean
+evalset/clean-20261008-04.wav,open Chrome,clean
+evalset/clean-20261008-05.wav,pause,clean
+evalset/clean-20261008-06.wav,open notes,clean
+evalset/clean-20261008-07.wav,next song,clean
+evalset/clean-20261008-08.wav,open Chrome,clean
+evalset/clean-20261008-09.wav,play the music,clean
+evalset/clean-20261008-10.wav,open Spotify,clean
+evalset/clean-20261008-11.wav,what's playing,clean
+evalset/clean-20261008-12.wav,skip this track,clean
+evalset/clean-20261008-13.wav,stop the music,clean
+evalset/clean-20261008-14.wav,what's on my calendar,clean
+evalset/clean-20261008-15.wav,what's in my clipboard,clean
+evalset/clean-20261008-16.wav,what files are in my downloads,clean

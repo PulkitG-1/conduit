@@ -23,11 +23,11 @@ def wer(ref, hyp):   # word error rate: edits needed / words said
 
 for name, (model, prompt) in VARIANTS.items():
     kw = {"initial_prompt": prompt} if prompt else {}
-    mlx_whisper.transcribe(rows[0]["file"], path_or_hf_repo=model, language="en", **kw)  # load + warm
+    mlx_whisper.transcribe(rows[0]["file"], path_or_hf_repo=model, language="en", **kw, temperature=0.0)  # load + warm
     exact, wers, ms, misses = 0, [], [], []
     for r in rows:
         t = time.perf_counter()
-        out = mlx_whisper.transcribe(r["file"], path_or_hf_repo=model, language="en", **kw)["text"]
+        out = mlx_whisper.transcribe(r["file"], path_or_hf_repo=model, language="en", **kw, temperature=0.0)["text"]
         ms.append((time.perf_counter() - t) * 1000)
         ref, hyp = norm(r["truth"]), norm(out)
         wers.append(wer(ref, hyp))

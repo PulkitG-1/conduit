@@ -1,0 +1,191 @@
+{
+  "features": [
+    "avg_logprob",
+    "duration"
+  ],
+  "mean": [
+    -0.567765811528047,
+    1.5449462719298241
+  ],
+  "std": [
+    0.1777760191338279,
+    0.8525061377112391
+  ],
+  "w": [
+    1.5571915986050688,
+    0.6694579596728063
+  ],
+  "b": 1.9639037278581724,
+  "threshold": 0.8,
+  "asr_model": "mlx-community/whisper-small-mlx",
+  "asr_prompt": "Voice commands for a Mac: open Spotify, open Notes, play the music, pause, next song, what's playing, what's on my calendar, what's in my clipboard, what files are in my downloads, open Chrome.",
+  "prompt_id": "1b868ead0860",
+  "created": "2026-10-08T13:44:08",
+  "rules_layer": {
+    "dropped": 8,
+    "real_commands_dropped": 0
+  },
+  "fitted_on": {
+    "clips": 57,
+    "correct": 45,
+    "misheard": 12,
+    "by_category": {
+      "clean": [
+        37,
+        39
+      ],
+      "distance": [
+        1,
+        2
+      ],
+      "fast": [
+        1,
+        2
+      ],
+      "homophone": [
+        0,
+        6
+      ],
+      "mumble": [
+        1,
+        4
+      ],
+      "noise": [
+        3,
+        3
+      ],
+      "nonspeech": [
+        1,
+        3
+      ],
+      "partial": [
+        0,
+        4
+      ],
+      "trailing": [
+        2,
+        2
+      ]
+    }
+  },
+  "validation": {
+    "method": "leave-one-out",
+    "auc": 0.937,
+    "brier": 0.0945,
+    "brier_base_rate": 0.1662,
+    "false_accept": 0.0833,
+    "false_accept_n": [
+      1,
+      12
+    ],
+    "false_accept_ci95": "1%-35%",
+    "false_reject": 0.1778,
+    "false_reject_n": [
+      8,
+      45
+    ],
+    "false_reject_ci95": "9%-31%",
+    "max_false_accept_budget": 0.1,
+    "per_category": {
+      "clean": {
+        "rules": 0,
+        "false_accept": [
+          0,
+          2
+        ],
+        "false_reject": [
+          5,
+          37
+        ]
+      },
+      "distance": {
+        "rules": 1,
+        "false_accept": [
+          0,
+          0
+        ],
+        "false_reject": [
+          0,
+          1
+        ]
+      },
+      "fast": {
+        "rules": 1,
+        "false_accept": [
+          0,
+          0
+        ],
+        "false_reject": [
+          0,
+          1
+        ]
+      },
+      "homophone": {
+        "rules": 1,
+        "false_accept": [
+          1,
+          5
+        ],
+        "false_reject": [
+          0,
+          0
+        ]
+      },
+      "mumble": {
+        "rules": 2,
+        "false_accept": [
+          0,
+          1
+        ],
+        "false_reject": [
+          1,
+          1
+        ]
+      },
+      "noise": {
+        "rules": 0,
+        "false_accept": [
+          0,
+          0
+        ],
+        "false_reject": [
+          2,
+          3
+        ]
+      },
+      "nonspeech": {
+        "rules": 1,
+        "false_accept": [
+          0,
+          2
+        ],
+        "false_reject": [
+          0,
+          0
+        ]
+      },
+      "partial": {
+        "rules": 2,
+        "false_accept": [
+          0,
+          2
+        ],
+        "false_reject": [
+          0,
+          0
+        ]
+      },
+      "trailing": {
+        "rules": 0,
+        "false_accept": [
+          0,
+          0
+        ],
+        "false_reject": [
+          0,
+          2
+        ]
+      }
+    }
+  }
+}

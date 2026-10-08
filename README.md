@@ -3,7 +3,8 @@
 A voice agent for macOS. Hold a key, say what you want, your machine does it.
 Runs entirely on-device. No cloud API, no network call, no bill.
 
-**Status:** week 1. Actions answer in under a second.
+**Status:** week 2. Actions answer in under a second, and it refuses to act when
+it isn't sure it heard you. The eval set is committed and reproducible.
 
 ## Why
 
@@ -53,19 +54,160 @@ The held-out cases were never looked at while tuning.
 
 ## Speech recognition eval
 
-23 of my own recordings, labelled by hand. Exact = the whole command transcribed correctly.
+All 65 clips, clean and adversarial. Exact = the whole utterance transcribed
+correctly, including the deliberately hard ones.
 
 | setup | size | exact | WER | p50 |
 |---|---|---|---|---|
-| whisper-small, no prompt | 481 MB | 15/23 | 27.9% | 117 ms |
-| **whisper-small, command prompt** | **481 MB** | **21/23** | **7.2%** | **114 ms** |
-| large-v3-turbo, no prompt | 1.6 GB | 17/23 | 14.1% | 369 ms |
-| large-v3-turbo, command prompt | 1.6 GB | 18/23 | 9.8% | 371 ms |
+| whisper-small, no prompt | 481 MB | 27/65 | 60.5% | 111 ms |
+| **whisper-small, command prompt** | **481 MB** | **46/65** | **48.1%** | **113 ms** |
+| large-v3-turbo, no prompt | 1.6 GB | 34/65 | 51.6% | 377 ms |
+| large-v3-turbo, command prompt | 1.6 GB | 42/65 | 407.2% | 398 ms |
 
-The model three times the size lost on accuracy and speed. The prompt was worth six
-clips to small and one to turbo. Small with the prompt also got every command that
-isn't in the prompt; turbo heard "notes" as "nodes" both times. Remaining open problem:
-single-word commands ("pause" heard as "voice").
+The model three times the size still loses, and priming it is actively harmful:
+turbo with the prompt emits paragraph-long repetition loops on degenerate audio
+("Eh eh eh eh" two hundred times), which is where that 407% comes from. The
+earlier version of this table used 23 clean clips and showed small+prompt at
+21/23; it holds on a set three times harder, for a new reason.
+
+Naming a command in the prompt lifts both its transcription and its confidence.
+Adding "open Notes" moved that command's median `avg_logprob` from -0.612 to
+-0.538, clear of the gate's threshold, and exact match from 44 to 46:
+
+| prompt | exact | negatives left | threshold | false accept | false reject |
+|---|---|---|---|---|---|
+| without "open Notes" | 44/65 | 14 | 0.80 | 7.1% | 16.3% |
+| with "open Notes" | 46/65 | 12 | 0.85 | 8.3% | 24.4% |
+
+Note what that costs. Two clips moved from misheard to correct, which took two
+easy cases out of the negative class, which pushed the threshold up, which
+refused more good commands. **Improving the ASR made the gate worse**, because
+what is left over is the part no confidence signal reads well. The same thing
+happened when the decoder temperature was pinned: accuracy up, gate down.
+
+## Acting on what it misheard
+
+The agent's worst failure was acting on a wrong transcript with full confidence.
+Typing the garbled text straight in reproduces it, so this is the agent, not the ASR.
+
+Two layers, separate because they fail differently.
+
+**Rules** (`gate.reject`) catch output that cannot be real speech: empty strings,
+known Whisper filler on silence, more than 30 characters per second, repetition
+loops. Rules rather than probabilities, because each describes something
+impossible, and a model fitted on sixty clips should not have to rediscover that
+silence is silence. A rejected turn is dropped with no reply, since nothing was
+asked.
+
+**A fitted gate** (`gate.confidence`) scores whatever survives, returning
+P(the transcript is exactly right). Below the operating point the agent says
+"Sorry, I didn't catch that" instead of guessing. That line is in the preset
+cache, so asking again costs no speech-generation time.
+
+### The eval set
+
+65 clips. 39 clean, plus 26 recorded to be hard on purpose.
+
+| category | clips | heard correctly | what it is |
+|---|---|---|---|
+| clean | 39 | 37 | ordinary commands, quiet room, three sessions |
+| homophone | 6 | 0 | "open nodes", "next sonnet", "open the colander" |
+| partial | 4 | 0 | cut off mid-word |
+| mumble | 4 | 1 | barely opening my mouth |
+| noise | 3 | 3 | music playing out loud |
+| nonspeech | 3 | 1 | silence, a cough, tapping the desk |
+| distance | 2 | 1 | from across the room |
+| fast | 2 | 1 | words run together |
+| trailing | 2 | 2 | key held through 3 s of silence |
+
+ASR failures only. Whether the agent picks the right tool for a sentence it heard
+perfectly is a different failure and lives in `eval_tools.py`. Mixing the two
+gives a number that cannot tell you which half is broken.
+
+The clips are in `evalset/` and committed. `recordings/` is a plain log of every
+live turn and is not.
+
+### Results
+
+Rules drop 8 of 65 before any model runs, and none was a real command, so they
+cost nothing. 57 clips reach the gate: 45 heard right, 12 misheard.
+
+Every number is leave-one-out. Each clip is scored by a model refitted without
+it, because one held-out split at this sample size is too noisy to mean anything.
+
+| | |
+|---|---|
+| signals | `avg_logprob`, `duration` |
+| AUC | 0.937 |
+| Brier | 0.0945 |
+| Brier, base rate | 0.1662 |
+| operating point | 0.80 |
+| acts on a mishearing | 1/12 &nbsp; 8% &nbsp; (95% CI 1–35%) |
+| asks again when it heard right | 8/45 &nbsp; 18% &nbsp; (95% CI 9–31%) |
+| of those, on clean commands | 5/37 &nbsp; 13.5% |
+
+Where the remaining errors are, at threshold 0.80:
+
+| category | caught by rules | acts on junk | asks for nothing |
+|---|---|---|---|
+| clean | 0 | 0/2 | 5/37 |
+| homophone | 1 | 1/5 | 0/0 |
+| partial | 2 | 0/2 | 0/0 |
+| mumble | 2 | 0/1 | 1/1 |
+| noise | 0 | 0/0 | 2/3 |
+| nonspeech | 1 | 0/2 | 0/0 |
+| distance | 1 | 0/0 | 0/1 |
+| fast | 1 | 0/0 | 0/1 |
+| trailing | 0 | 0/0 | 0/2 |
+
+### The feature set is a measurement, not a guess
+
+`calibrate.py --sweep` fits each candidate set and reports leave-one-out.
+
+| features | AUC | Brier | thr | false accept | false reject |
+|---|---|---|---|---|---|
+| **avg_logprob, duration** | **0.937** | **0.0945** | 0.80 | 8.3% | **17.8%** |
+| avg_logprob, compression_ratio | 0.911 | 0.1052 | 0.85 | 8.3% | 22.2% |
+| avg_logprob | 0.906 | 0.1006 | 0.85 | 8.3% | 24.4% |
+| avg_logprob, n_tokens | 0.906 | 0.1022 | 0.85 | 8.3% | 24.4% |
+| avg_logprob, no_speech_prob | 0.902 | 0.0960 | 0.95 | 0.0% | 62.2% |
+| four signals | 0.880 | 0.1041 | 0.95 | 0.0% | 60.0% |
+| all seven | 0.885 | 0.1064 | 0.95 | 0.0% | 53.3% |
+
+The sets that reach 0% false accept do it by refusing more than half of what they
+heard correctly, which is not a gate, it is an off switch.
+
+Calibration is refused rather than fudged. `calibrate.py` will not write a gate
+with fewer than 8 mishearings past the rules; will not report accuracy from the
+clips it fitted on; will not pick a threshold whose false-accept rate exceeds
+10%; prints a reliability table, because a confidence of 0.8 that is right half
+the time is a number that lies; and warns when the two classes come from
+different recording sessions. Without `gate.json` the gate returns 1.0 and
+changes nothing, because an uncalibrated threshold is worse than no threshold.
+
+### What is still wrong with it
+
+**A global threshold is the wrong shape.** Catching 4 of 5 homophones needs
+threshold 0.80, and that threshold refuses 5 of 37 clean commands. Opening the
+wrong app costs one keypress; deleting the wrong file does not. The gate should
+be coupled to what the action costs, which means scoring after the model has
+picked a tool rather than before. That is the next change, and it makes the
+fail-closed approval gate the answer to a measured problem rather than a feature.
+
+**The intervals are wide.** 1/12 is a 95% interval of 1–35%. Twelve negatives is
+enough to calibrate and not enough to be precise.
+
+**Seven feature sets were compared on one set of 57 clips**, so the winner's
+numbers are optimistic by however many were tried.
+
+**Sub-second clips can score terribly while being perfectly transcribed.** One
+0.61 s "pause" produced `avg_logprob` of -1.659, worse than any actual
+mishearing in the set.
+
+**Everything here is tied to this ASR model, this prompt, and my voice.**
+`gate.json` records the prompt it was fitted under and `conduit.py` refuses a
+gate whose prompt no longer matches, because `avg_logprob` depends on what the
+decoder was primed with.
 
 ## Things I got wrong
 
@@ -74,28 +216,23 @@ single-word commands ("pause" heard as "voice").
 - **A retry needs a reason to succeed.** The model retried a missing app under the same name. Tool errors now say what to try instead, and the same failed call twice ends the turn.
 - **Retrying at temperature 0 is pointless.** The same request gets the same answer.
 - **A benchmark without its configuration is contaminated data.** Every turn now logs the model, ASR settings and which path it took.
-
-- **Telling a small model to be brief does not work.** "Reply in at most 15 words" was
-  ignored, and it cost an adversarial eval case. Shaping what the tool returns worked instead.
-
-- **Telling a small model to be brief does not work.** "Reply in at most 15 words" was
-  ignored, and it cost an adversarial eval case. Shaping what the tool returns worked instead.
+- **Telling a small model to be brief does not work.** "Reply in at most 15 words" was ignored, and it cost an adversarial eval case. Shaping what the tool returns worked instead.
+- **An eval set in a gitignored folder is not an eval set.** The clips the ASR table came from were excluded by `*.wav`. They are in `evalset/` now and committed.
+- **More signals made the gate worse.** Four features scored 0.931 against 0.987 for one. I picked those four on 2 mishearings, and three of the four flipped sign when 14 existed. Feature choice on a tiny negative class is the same overfitting the 1.5b model did on the tool eval, one layer down.
+- **Two features that each worked combined into a bug neither had.** The mic stays open so a pre-roll buffer can save the first syllable; barge-in lets you cut off a reply. Together, the pre-roll filled with Kokoro's own voice coming back through the speakers, so interrupting handed Whisper 320 ms of the agent talking over itself. It surfaced as the gate refusing correct commands, but only ever on the turn right after an interrupt. The gate was right and the recorder was wrong.
+- **The decoder was hiding its own failures and I did not know it was on.** mlx-whisper retries decoding at rising temperature when `avg_logprob` drops below -1.0, which is exactly the region the gate thresholds on. Same clip, two runs, two different transcripts. Pinning `temperature=0.0` made the eval reproducible (two `--fresh` runs now byte-identical) and *improved* accuracy, because a bad clip keeps its bad decode instead of being rescued into something plausible.
+- **I chose the feature set three times and was wrong twice.** Four signals, picked before any adversarial clips existed: second from last. Then `n_tokens`, proposed with a confident mechanical story about `avg_logprob` being a mean over tokens: AUC 0.569, never helped once. The winner was `duration`, which I had rejected earlier with an equally confident story about it leaking category information.
+- **What fixed the first live failure was data, not features.** Same signal, same threshold, false-reject 11% to 5% purely because the positive class gained short commands recorded in a normal voice. 21 of my positives came from one session in September and all the negatives from October, so the gate was partly learning which day a clip was recorded. `calibrate.py` now reports class balance by date and says so.
+- **I changed two things at once and lost the ability to attribute a regression.** Prompt and temperature in the same step, then the gate got worse. Isolating it afterwards took an extra script.
+- **The report talked me into loosening a working rule.** It warned that a rule had caught a correctly-transcribed clip. The clip was silence, correctly transcribed as nothing, which is exactly what that rule is for. A metric that scores "dropped the silence" as a cost is the wrong metric.
 
 ## Known issues
 
-- Single-word commands are the weakest link: "pause" was heard as "voice". Next up is an ASR eval on saved recordings.
-
-## Speech
-
-Kokoro (82M, ONNX, CPU) instead of the macOS `say` voice. Its first call costs about
-800 ms of setup, paid during warmup; after that a sentence takes 240 to 320 ms. Spoken
-lines are cached to disk, so repeated confirmations cost nothing and the common commands
-are faster than they were with `say`. Pressing the hotkey while it speaks cuts the audio
-off and starts listening.
-
-Some tool results are already an answer ("39 items in Downloads"), so those are spoken
-directly instead of asking the model to summarise them. That removed a whole model call
-and took the query path from about 2.3 s to 0.8 s.
+- A single global confidence threshold is the wrong shape. Catching homophones costs 13.5% of clean commands. The gate needs to run after tool selection so it can demand more confidence for actions that cannot be undone.
+- Homophones are the hardest case: the ASR gets 0 of 6 right, the gate catches 4 of the 5 that reach it, and each one costs a re-ask.
+- No approval step before a side-effecting action. Nothing it can currently do destroys anything, which is the only reason that is acceptable.
+- Sub-second commands can score worse than real mishearings while being transcribed correctly.
+- `turns.jsonl` now logs the confidence and which gate produced it, so the operating point can be checked against live turns. Not yet analysed.
 
 ## Speech
 
@@ -116,12 +253,21 @@ open_app, playback, now_playing, get_calendar_today, get_clipboard, list_files
 ## Running
 
     uv venv && source .venv/bin/activate
-    uv pip install sounddevice soundfile mlx-whisper openai pynput
+    uv pip install sounddevice soundfile mlx-whisper openai pynput numpy
     ollama pull qwen2.5:3b
     python conduit.py
 
 Hold right Option to talk. macOS will ask for Microphone, Accessibility and
 Input Monitoring permission for your terminal.
 
+    python test_gate.py     # the gate's maths, no audio or models needed
     python eval_tools.py    # tool-choice eval
+    python asr_eval.py      # ASR eval across models and prompts
     python stats.py         # latency by model and turn type
+
+    python collect.py              # record the adversarial ASR set
+    python collect.py --list       # see the script without recording
+    python label.py                # pull real turns from recordings/ into evalset/
+    python calibrate.py --sweep    # compare feature sets, write nothing
+    python calibrate.py --dry      # full report, write nothing
+    python calibrate.py --features avg_logprob    # fit and ship

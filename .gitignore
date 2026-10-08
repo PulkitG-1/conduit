@@ -1,11 +1,17 @@
 .env
 .venv/
 __pycache__/
-*.wav
 *.aiff
 turns.jsonl
-recordings/
-recordings/
+signals.json
 kokoro-v1.0.onnx
 voices-v1.0.bin
 tts_cache/
+
+# recordings/ is a plain log of every turn - noisy, not reproducible, ignored.
+# evalset/ is the opposite: the clips the numbers in the README come from, so
+# they are committed. An eval suite nobody else can run is not an eval suite.
+recordings/
+*.wav
+!evalset/
+!evalset/*.wav

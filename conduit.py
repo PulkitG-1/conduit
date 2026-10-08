@@ -5,10 +5,12 @@ import sounddevice as sd, soundfile as sf, mlx_whisper
 from openai import OpenAI
 from pynput import keyboard
 
+import gate
+
 ASR_MODEL = "mlx-community/whisper-small-mlx"
-ASR_PROMPT = ("Voice commands for a Mac: open Spotify, play the music, pause, next song, "
-              "what's playing, what's on my calendar, what's in my clipboard, "
-              "what files are in my downloads, open Chrome.")
+ASR_PROMPT = ("Voice commands for a Mac: open Spotify, open Notes, play the music, "
+              "pause, next song, what's playing, what's on my calendar, "
+              "what's in my clipboard, what files are in my downloads, open Chrome.")
 LLM_MODEL = "qwen2.5:3b"
 TEMP = 0
 RATE = 16000
@@ -122,9 +124,10 @@ speaker = None                     # a `say` process, used only as a fallback
 speaking = threading.Event()       # true while audio is playing
 TTS_CACHE = {}                     # text -> (samples, rate), so repeats cost nothing
 
+DIDNT_CATCH = "Sorry, I didn't catch that. Could you say it again?"
 PRESET_LINES = ["Playing.", "Paused.", "Next track.", "Previous track.",
                 "Sorry, I can't do that yet.", "I didn't manage to do that.",
-                "Sorry, I didn't catch that. Could you say it again?"]
+                DIDNT_CATCH]
 
 
 def load_tts():
@@ -201,7 +204,16 @@ class Recorder:
         self.stream.start()
 
     def _cb(self, indata, frames, t, status):
-        (self.frames if self.recording else self.preroll).append(indata.copy())
+        if self.recording:
+            self.frames.append(indata.copy())
+        elif not speaking.is_set():
+            # Never bank the agent's own voice. The mic is open while Kokoro
+            # plays, so without this the pre-roll fills with TTS coming back
+            # through the speakers, and a barge-in turn hands Whisper 320ms of
+            # the agent talking over itself. That showed up as the gate
+            # refusing correct commands, but only ever right after an
+            # interrupt - the gate was right and the recorder was wrong.
+            self.preroll.append(indata.copy())
 
     def start(self):
         if not self.recording:
@@ -229,7 +241,7 @@ def warmup():
     pin_model()
     load_tts()
     subprocess.run(["say", "-o", "recordings/_warmup.aiff", "warming up"])
-    mlx_whisper.transcribe("recordings/_warmup.aiff", path_or_hf_repo=ASR_MODEL, language="en")
+    mlx_whisper.transcribe("recordings/_warmup.aiff", path_or_hf_repo=ASR_MODEL, language="en", temperature=0.0)
     client.chat.completions.create(model=LLM_MODEL,
                                    messages=[{"role": "user", "content": "hi"}], max_tokens=1)
     print(f"warm in {(time.perf_counter() - t) * 1000:.0f}ms")
@@ -255,33 +267,25 @@ def on_release(key):
             jobs.put((audio, time.perf_counter()))   # clock starts when you let go
 
 
-KNOWN_HALLUCINATIONS = {"you", "thank you", "thanks for watching", "bye"}
-
-
-def looks_hallucinated(text, seconds):
-    """Catch Whisper output that can't be real speech, whatever the model or prompt."""
-    t = re.sub(r"[^\w\s']", " ", text.lower()).strip()
-    if len(t) < 2 or t in KNOWN_HALLUCINATIONS:
-        return True
-    if len(t) / max(seconds, 0.1) > 30:          # faster than any human speaks
-        return True
-    words = t.split()
-    if len(words) >= 6 and len(set(words)) / len(words) < 0.3:   # "google play google play ..."
-        return True
-    return False
+# The non-speech rules that used to live here are now gate.reject(), so the
+# live agent and calibrate.py apply exactly the same ones. Anything that gets
+# past them goes to gate.confidence(), which is fitted, not guessed.
 
 
 def transcribe(audio, t0):
     path = f"recordings/{datetime.now():%Y%m%d-%H%M%S}.wav"
     sf.write(path, audio, RATE)
-    text = mlx_whisper.transcribe(path, path_or_hf_repo=ASR_MODEL,
-                                  language="en", initial_prompt=ASR_PROMPT)["text"].strip()
-    return text, (time.perf_counter() - t0) * 1000
+    res = mlx_whisper.transcribe(path, path_or_hf_repo=ASR_MODEL,
+                                 language="en", initial_prompt=ASR_PROMPT, temperature=0.0)
+    sig = gate.signals(res, audio, RATE)
+    return sig["text"], sig, (time.perf_counter() - t0) * 1000
 
 
-def record(said, asr_ms, llm_ms, tool_ms, total_ms, path="model", tts_ms=0):
+def record(said, asr_ms, llm_ms, tool_ms, total_ms, path="model", tts_ms=0, conf=None):
     row = {"ts": datetime.now().isoformat(timespec="seconds"), "said": said,
            "model": LLM_MODEL, "asr": ASR_MODEL, "temp": TEMP, "input": "hotkey", "asr_prompt": True,
+           "gate": gate.GATE["created"] if gate.calibrated() else None,
+           "conf": None if conf is None else round(conf, 3),
            "asr_ms": round(asr_ms), "llm_ms": [round(x) for x in llm_ms],
            "tool_ms": [round(x) for x in tool_ms], "calls": len(llm_ms),
            "to_speech_ms": round(total_ms), "path": path, "tts_ms": round(tts_ms)}
@@ -346,14 +350,14 @@ def unbacked_claim(text, succeeded):
     return any(pat.search(text or "") and not (tools & succeeded) for pat, tools in CLAIMS)
 
 
-def finish(user_text, t0, asr_ms, llm_ms, tool_ms, reply, path):
+def finish(user_text, t0, asr_ms, llm_ms, tool_ms, reply, path, conf=None):
     print("agent:", reply, "" if path == "model" else f" [{path}]")
     total = (time.perf_counter() - t0) * 1000
     tts_ms = speak(reply)
-    record(user_text, asr_ms, llm_ms, tool_ms, total, path=path, tts_ms=tts_ms)
+    record(user_text, asr_ms, llm_ms, tool_ms, total, path=path, tts_ms=tts_ms, conf=conf)
 
 
-def loop(user_text, t0, asr_ms):
+def loop(user_text, t0, asr_ms, conf=None):
     messages = [{"role": "system", "content": SYSTEM},
                 {"role": "user", "content": user_text}]
     llm_ms, tool_ms = [], []
@@ -372,8 +376,8 @@ def loop(user_text, t0, asr_ms):
         if not m.tool_calls:
             if unbacked_claim(m.content, succeeded):
                 return finish(user_text, t0, asr_ms, llm_ms, tool_ms,
-                              "I didn't manage to do that.", "caught_claim")
-            return finish(user_text, t0, asr_ms, llm_ms, tool_ms, m.content, "model")
+                              "I didn't manage to do that.", "caught_claim", conf)
+            return finish(user_text, t0, asr_ms, llm_ms, tool_ms, m.content, "model", conf)
 
         messages.append({"role": "assistant", "content": m.content or "",
                          "tool_calls": [tc.model_dump() for tc in m.tool_calls]})
@@ -406,23 +410,36 @@ def loop(user_text, t0, asr_ms):
 
         if stuck is not None:   # same call, same failure, twice: retrying won't help
             return finish(user_text, t0, asr_ms, llm_ms, tool_ms,
-                          f"Sorry, I couldn't do that. {stuck}", "stuck")
+                          f"Sorry, I couldn't do that. {stuck}", "stuck", conf)
 
         if all(n in SPEAKABLE and ok(res) for n, _, res in done):
             return finish(user_text, t0, asr_ms, llm_ms, tool_ms,
-                          " ".join(res for _, _, res in done), "tool")
+                          " ".join(res for _, _, res in done), "tool", conf)
 
         if all(n in ACTIONS and ok(res) for n, _, res in done):
             return finish(user_text, t0, asr_ms, llm_ms, tool_ms,
-                          " ".join(confirm(n, a) for n, a, _ in done), "fast")
+                          " ".join(confirm(n, a) for n, a, _ in done), "fast", conf)
 
-    finish(user_text, t0, asr_ms, llm_ms, tool_ms, "Sorry, I can't do that yet.", "failed")
+    finish(user_text, t0, asr_ms, llm_ms, tool_ms, "Sorry, I can't do that yet.", "failed",
+           conf)
 
 
 if __name__ == "__main__":
     warmup()
     listener = keyboard.Listener(on_press=on_press, on_release=on_release)
     listener.start()
+    if gate.calibrated() and gate.GATE.get("asr_prompt") not in (None, True, ASR_PROMPT):
+        print("gate off · gate.json was fitted under a different ASR prompt, so its "
+              "threshold\n           no longer describes this decoder. run calibrate.py")
+        gate.GATE = None
+    if gate.calibrated():
+        v, f = gate.GATE["validation"], gate.GATE["fitted_on"]
+        print(f"gate on  · threshold {gate.threshold():.2f} · "
+              f"false-accept {v['false_accept']:.0%}, false-reject {v['false_reject']:.0%} "
+              f"({v['method']}, {f['clips']} clips, {f['misheard']} misheard)")
+    else:
+        print("gate off · no gate.json, so every transcript passing the rules is acted on. "
+              "run calibrate.py")
     print("hold RIGHT OPTION to talk, release to send. say 'quit' or Ctrl+C to stop.")
     try:
         while True:
@@ -431,15 +448,19 @@ if __name__ == "__main__":
                 continue
             busy.set()
             try:
-                said, asr_ms = transcribe(audio, t0)
+                said, sig, asr_ms = transcribe(audio, t0)
                 print("heard:", said)
-                if looks_hallucinated(said, len(audio) / RATE):
-                    print("  [dropped: looks like an ASR hallucination]")
+                call, conf, why = gate.verdict(sig)
+                if call == "reject":
+                    print(f"  [dropped: {why}]")
                     continue
                 if said.lower().strip(".!? ") in ("quit", "exit"):
                     break
-                if said:
-                    loop(said, t0, asr_ms)
+                if call == "clarify":
+                    print(f"  [{why}] asking again instead of guessing")
+                    finish(said, t0, asr_ms, [], [], DIDNT_CATCH, "clarify", conf)
+                    continue
+                loop(said, t0, asr_ms, conf)
             finally:
                 busy.clear()
     except KeyboardInterrupt:

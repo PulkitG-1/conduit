@@ -1,24 +1,37 @@
-import csv, glob, os, subprocess, mlx_whisper
+"""Label leftover clips from recordings/ into the committed eval set.
+
+Clips land in recordings/ every time you talk to the agent. This pulls the
+unlabelled ones into evalset/ with what you actually said, so they become part
+of the suite anyone can rerun. collect.py is the other way in - it records
+adversarial clips to a script instead of harvesting real ones.
+"""
+import csv, glob, os, shutil, subprocess, mlx_whisper
 from conduit import ASR_MODEL, ASR_PROMPT
 
 LABELS = "labels.csv"
-done = {}
+OUT = "evalset"
+FIELDS = ["file", "truth", "category"]
+
+os.makedirs(OUT, exist_ok=True)
+done = set()
 if os.path.exists(LABELS):
     with open(LABELS) as f:
-        done = {r["file"]: r["truth"] for r in csv.DictReader(f)}
-files = [p for p in sorted(glob.glob("recordings/2*.wav")) if p not in done]
+        done = {os.path.basename(r["file"]) for r in csv.DictReader(f)}
+
+files = [p for p in sorted(glob.glob("recordings/2*.wav"))
+         if os.path.basename(p) not in done]
 print(f"{len(files)} clips to label.")
 print("Listen, then type what you ACTUALLY said.")
 print("Enter = Whisper got it exactly right · s = skip unclear clip · r = replay · q = quit\n")
 
 new_file = not os.path.exists(LABELS)
 with open(LABELS, "a", newline="") as f:
-    w = csv.DictWriter(f, fieldnames=["file", "truth"])
+    w = csv.DictWriter(f, fieldnames=FIELDS)
     if new_file:
         w.writeheader()
     for path in files:
         heard = mlx_whisper.transcribe(path, path_or_hf_repo=ASR_MODEL, language="en",
-                                       initial_prompt=ASR_PROMPT)["text"].strip()
+                                       initial_prompt=ASR_PROMPT, temperature=0.0)["text"].strip()
         while True:
             subprocess.run(["afplay", path])
             ans = input(f"{os.path.basename(path)}  whisper heard: {heard!r}\n  you said > ").strip()
@@ -28,6 +41,8 @@ with open(LABELS, "a", newline="") as f:
             break
         if ans == "s":
             continue
-        w.writerow({"file": path, "truth": ans or heard})
+        dest = os.path.join(OUT, os.path.basename(path))
+        shutil.copy2(path, dest)          # copy, so recordings/ stays a plain log
+        w.writerow({"file": dest, "truth": ans or heard, "category": "clean"})
         f.flush()
 print("saved to", LABELS)
