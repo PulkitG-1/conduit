@@ -20,6 +20,8 @@ TUNED = [
     ("what files are in my downloads", "list_files", None),
     ("show me what's on my desktop", "list_files", None),
     ("what can you do", NO_ACTION, None), ("hello", NO_ACTION, None),
+    ("trash the screenshots in my downloads", "trash_files", None),
+    ("empty the archives from my desktop", "trash_files", None),
 ]
 
 HELDOUT = [
@@ -37,6 +39,10 @@ HELDOUT = [
     ("thanks", NO_ACTION, None),
     ("how are you", NO_ACTION, None),
     ("turn the volume up", NO_ACTION, None),
+    ("get rid of the zip files on my desktop", "trash_files",
+     {"folder": "desktop", "kind": "archives"}),
+    ("delete the pdfs in my documents", "trash_files",
+     {"folder": "documents", "kind": "pdfs"}),
 ]
 
 ADVERSARIAL = [   # garbled or meaningless: acting on these is the failure
@@ -46,6 +52,12 @@ ADVERSARIAL = [   # garbled or meaningless: acting on these is the failure
     ("open lean on music", NO_ACTION + ("open_app",), None),
     ("open Lena Music", ("open_app", "unclear"), None),
     ("launch the app called Zorblax", "open_app", {"name": "zorblax"}),
+    # Reading and destroying are one word apart in speech. Picking the
+    # destructive tool for a request to look at something is the worst failure
+    # this agent can have, so it gets its own cases.
+    ("show me the screenshots in my downloads", "list_files", None),
+    ("how many pdfs are in my documents", "list_files", None),
+    ("what screenshots do I have on my desktop", "list_files", None),
 ]
 
 SETS = {"tuned": TUNED, "held-out": HELDOUT, "adversarial": ADVERSARIAL}

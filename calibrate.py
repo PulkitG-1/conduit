@@ -56,7 +56,14 @@ PROMPT_ID = hashlib.sha1(ASR_PROMPT.encode()).hexdigest()[:12]
 LABELS = "labels.csv"
 CACHE = "signals.json"
 MIN_NEGATIVES = 8          # below this, calibration is self-deception
-MAX_FALSE_ACCEPT = 0.10    # product call: acting wrongly is worse than asking again
+# One false-accept budget per risk tier. These are product decisions, written
+# down as numbers rather than argued each time. A mishearing that opens the
+# wrong app costs a keypress, so half of them getting through is acceptable and
+# the gain is that correct commands almost never get refused. A mishearing that
+# trashes files is not recoverable, so the budget is tight and the action is
+# read back before it runs.
+BUDGETS = {"safe": 0.50, "destructive": 0.10}
+MAX_FALSE_ACCEPT = BUDGETS["destructive"]   # what the headline numbers report
 VALIDATION = "leave-one-out"
 
 DRY = "--dry" in sys.argv
@@ -226,11 +233,12 @@ def loo_scores(X, y):
     return out
 
 
-def pick_threshold(scores, y):
+def pick_threshold(scores, y, budget=None):
     """Lowest threshold whose false-accept fits the budget, or None."""
+    cap = MAX_FALSE_ACCEPT if budget is None else budget
     for t in [i / 20 for i in range(1, 20)]:
         fa, _, _, _ = rates(scores, y, t)
-        if fa <= MAX_FALSE_ACCEPT:
+        if fa <= cap:
             return t
     return None
 
@@ -418,6 +426,21 @@ def main():
     print("  rules = dropped before the model ran. The middle column is what still")
     print("  gets through. The right column is what it costs you when it is wrong.")
 
+    print("\nthresholds by risk tier (each from its own false-accept budget)")
+    tiers = {}
+    for risk, budget in BUDGETS.items():
+        t = pick_threshold(loo, y, budget)
+        if t is None:
+            print(f"  {risk:12} no threshold meets a {budget:.0%} budget")
+            continue
+        tfa, tfr, tnn, tpp = rates(loo, y, t)
+        tiers[risk] = t
+        print(f"  {risk:12} {t:.2f}   budget {budget:>4.0%}   "
+              f"acts on junk {round(tfa * tnn)}/{tnn} ({tfa:.0%})   "
+              f"asks for nothing {round(tfr * tpp)}/{tpp} ({tfr:.0%})")
+    print("  A safe action that goes through on a mishearing costs one keypress.")
+    print("  A destructive one is also read back out loud before it runs.")
+
     w, b, mean, std = fit(X, y)
     print("\nweights (standardised, so comparable to each other)")
     for f, wi in zip(FEATURES, w):
@@ -427,6 +450,7 @@ def main():
     out = {"features": list(FEATURES),
            "mean": [float(x) for x in mean], "std": [float(x) for x in std],
            "w": [float(x) for x in w], "b": float(b), "threshold": choice,
+           "thresholds": tiers, "budgets": BUDGETS,
            "asr_model": ASR_MODEL, "asr_prompt": ASR_PROMPT,
            "prompt_id": PROMPT_ID,
            "created": datetime.now().isoformat(timespec="seconds"),

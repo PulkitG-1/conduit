@@ -10,7 +10,8 @@ import gate
 ASR_MODEL = "mlx-community/whisper-small-mlx"
 ASR_PROMPT = ("Voice commands for a Mac: open Spotify, open Notes, play the music, "
               "pause, next song, what's playing, what's on my calendar, "
-              "what's in my clipboard, what files are in my downloads, open Chrome.")
+              "what's in my clipboard, what files are in my downloads, open Chrome, "
+              "trash the screenshots in my downloads, confirm, cancel.")
 LLM_MODEL = "qwen2.5:3b"
 TEMP = 0
 RATE = 16000
@@ -59,7 +60,60 @@ TOOLS = [
                        "properties": {"folder": {"type": "string",
                                       "enum": ["Downloads", "Documents", "Desktop", "Home"]}},
                        "required": ["folder"]}}},
+    {"type": "function", "function": {
+        "name": "trash_files",
+        "description": "Move files of one kind from a folder to the Trash.",
+        "parameters": {"type": "object",
+                       "properties": {
+                           "folder": {"type": "string",
+                                      "enum": ["Downloads", "Desktop", "Documents"]},
+                           "kind": {"type": "string",
+                                    "enum": ["screenshots", "images", "archives", "pdfs"]}},
+                       "required": ["folder", "kind"]}}},
 ]
+
+# Everything is destructive unless it is named here. A tool added later has to
+# be declared safe on purpose; it does not become safe by being forgotten.
+SAFE = {"open_app", "playback", "now_playing", "get_calendar_today",
+        "get_clipboard", "list_files"}
+
+
+def risk_of(name):
+    return "safe" if name in SAFE else "destructive"
+
+
+KINDS = {
+    "screenshots": lambda n: n.lower().startswith(("screenshot", "screen shot")),
+    "images": lambda n: n.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".heic")),
+    "archives": lambda n: n.lower().endswith((".zip", ".tar", ".gz", ".dmg")),
+    "pdfs": lambda n: n.lower().endswith(".pdf"),
+}
+
+NO_OP = "nothing to do: "   # a preview that found no work; never worth confirming
+
+
+def matching(folder, kind):
+    """Files of one kind in one folder, sorted. None if the folder can't be read."""
+    path = os.path.expanduser(f"~/{folder}")
+    test = KINDS[kind]
+    try:
+        return sorted(os.path.join(path, e.name) for e in os.scandir(path)
+                      if e.is_file() and not e.name.startswith(".") and test(e.name))
+    except OSError:
+        return None
+
+
+def to_trash(paths):
+    """Finder's delete, which moves to the Trash. Not rm. Recoverable on purpose:
+    the demo of a destructive action should not cost you the files."""
+    items = ", ".join('POSIX file "%s"' % p.replace("\\", "\\\\").replace('"', '\\"')
+                      for p in paths)
+    code, _, err = osa(f'tell application "Finder" to delete {{{items}}}')
+    return code, err
+
+
+def sentence(s):
+    return s[:1].upper() + s[1:] + ("" if s.endswith((".", "!", "?")) else ".")
 
 
 def osa(script):
@@ -75,7 +129,7 @@ def fail(error_type, message, try_instead=None):
     return json.dumps(out)
 
 
-def act(name, args):   # args already passed validate(), so enums are safe to index
+def act(name, args, preview=False):   # args passed validate(), so enums are safe to index
     if name == "open_app":
         p = subprocess.run(["open", "-a", args["name"]], capture_output=True, text=True)
         if p.returncode != 0:
@@ -116,6 +170,21 @@ def act(name, args):   # args already passed validate(), so enums are safe to in
             return f"{folder} is empty"
         newest = max(entries, key=lambda e: e.stat().st_mtime).name
         return f"{len(entries)} items in {folder}. Newest is {newest}"
+
+    if name == "trash_files":
+        paths = matching(args["folder"], args["kind"])
+        if paths is None:
+            return fail("cannot_read_folder", f"Could not read {args['folder']}.")
+        if not paths:
+            return f"{NO_OP}there are no {args['kind']} in {args['folder']}"
+        if preview:
+            return (f"that will move {len(paths)} {args['kind']} from {args['folder']} "
+                    f"to the Trash, starting with {os.path.basename(paths[0])}")
+        code, err = to_trash(paths)
+        if code != 0:
+            return fail("trash_failed", err or "Finder refused.",
+                        "Tell the user it did not work. Do not retry.")
+        return f"moved {len(paths)} files to the Trash"
 
     return fail("unknown_tool", f"There is no tool called {name!r}.")
 
@@ -240,11 +309,18 @@ def warmup():
     t = time.perf_counter()
     pin_model()
     load_tts()
+    # The first AppleEvent a process sends to Finder pays a handshake that
+    # measured ~9s on a cold run. Pay it here instead of inside the one tool
+    # where the user is waiting to hear whether their files moved.
+    tf = time.perf_counter()
+    osa('tell application "Finder" to get name of home')
+    finder_ms = (time.perf_counter() - tf) * 1000
     subprocess.run(["say", "-o", "recordings/_warmup.aiff", "warming up"])
     mlx_whisper.transcribe("recordings/_warmup.aiff", path_or_hf_repo=ASR_MODEL, language="en", temperature=0.0)
     client.chat.completions.create(model=LLM_MODEL,
                                    messages=[{"role": "user", "content": "hi"}], max_tokens=1)
-    print(f"warm in {(time.perf_counter() - t) * 1000:.0f}ms")
+    print(f"warm in {(time.perf_counter() - t) * 1000:.0f}ms "
+          f"(finder handshake {finder_ms:.0f}ms of it)")
 
 
 rec, jobs, busy = Recorder(), queue.Queue(), threading.Event()
@@ -357,6 +433,85 @@ def finish(user_text, t0, asr_ms, llm_ms, tool_ms, reply, path, conf=None):
     record(user_text, asr_ms, llm_ms, tool_ms, total, path=path, tts_ms=tts_ms, conf=conf)
 
 
+PENDING = None            # a destructive call described out loud, not yet run
+CONFIRM_TTL = 30.0        # seconds before it has to be asked for again
+
+CONFIRM_WORDS = {"confirm", "confirmed", "yes confirm", "go ahead", "do it"}
+CANCEL_WORDS = {"cancel", "no", "stop", "never mind", "nevermind", "forget it"}
+
+
+class Proposal:
+    """A destructive call that has been read back but not executed.
+
+    Carries its own arguments, so what eventually runs is exactly what was
+    described, not whatever the confirming turn happens to parse into. Taken
+    off the shelf before it executes, so one 'confirm' can never run it twice.
+    """
+    __slots__ = ("name", "args", "preview", "at", "conf")
+
+    def __init__(self, name, args, preview, conf):
+        self.name, self.args, self.preview = name, args, preview
+        self.at, self.conf = time.monotonic(), conf
+
+    def expired(self):
+        return time.monotonic() - self.at > CONFIRM_TTL
+
+
+def propose(name, args, user_text, t0, asr_ms, llm_ms, tool_ms, conf):
+    """Describe a destructive call and stop. Nothing runs until it is confirmed."""
+    global PENDING
+    need = gate.threshold("destructive")
+    if gate.calibrated() and (conf is None or conf < need):
+        return finish(user_text, t0, asr_ms, llm_ms, tool_ms,
+                      "I think you asked me to delete something, but I'm not sure I "
+                      "heard it right. Say it again.", "refused_destructive", conf)
+
+    t = time.perf_counter()
+    preview = act(name, args, preview=True)
+    tool_ms = tool_ms + [(time.perf_counter() - t) * 1000]
+    print(f"  preview {name} -> {preview}")
+
+    if not ok(preview):
+        return finish(user_text, t0, asr_ms, llm_ms, tool_ms,
+                      "Sorry, I couldn't check that.", "failed", conf)
+    if preview.startswith(NO_OP):
+        return finish(user_text, t0, asr_ms, llm_ms, tool_ms,
+                      sentence(preview[len(NO_OP):]), "nothing", conf)
+
+    PENDING = Proposal(name, args, preview, conf)
+    return finish(user_text, t0, asr_ms, llm_ms, tool_ms,
+                  sentence(preview) + " Say confirm.", "proposed", conf)
+
+
+def resolve_pending(said, sig, t0, asr_ms):
+    """Every way out of here except one explicit yes leaves the files alone."""
+    global PENDING
+    p, PENDING = PENDING, None     # single use, cleared before anything can fail
+    word = re.sub(r"[^\w\s]", "", said.lower()).strip()
+    conf = gate.confidence(sig)
+
+    def say(reply, path):
+        return finish(said, t0, asr_ms, [], [], reply, path, conf)
+
+    if p.expired():
+        return say("That took too long, so I cancelled it.", "expired")
+    if word in CANCEL_WORDS:
+        return say("Cancelled.", "cancelled")
+    if word not in CONFIRM_WORDS:
+        return say("That wasn't a confirmation, so I cancelled it.", "cancelled")
+    if conf < gate.threshold("safe"):
+        return say("I didn't hear that clearly enough to confirm. Cancelled.", "cancelled")
+
+    t = time.perf_counter()
+    result = act(p.name, p.args)
+    tool_ms = [(time.perf_counter() - t) * 1000]
+    print(f"  tool {p.name} -> {result}")
+    if not ok(result):
+        return finish(said, t0, asr_ms, [], tool_ms, "Sorry, that didn't work.",
+                      "failed", conf)
+    return finish(said, t0, asr_ms, [], tool_ms, sentence(result), "confirmed", conf)
+
+
 def loop(user_text, t0, asr_ms, conf=None):
     messages = [{"role": "system", "content": SYSTEM},
                 {"role": "user", "content": user_text}]
@@ -389,8 +544,16 @@ def loop(user_text, t0, asr_ms, conf=None):
             try:
                 args = json.loads(tc.function.arguments)
                 err = validate(name, args)
-                result = (fail("invalid_arguments", err, "Call the tool again using only the allowed arguments.")
-                          if err else act(name, args))
+                if err:
+                    result = fail("invalid_arguments", err,
+                                  "Call the tool again using only the allowed arguments.")
+                elif risk_of(name) == "destructive":
+                    # The gate moves here, after the model has chosen, because
+                    # only now is there a price on being wrong.
+                    return propose(name, args, user_text, t0, asr_ms,
+                                   llm_ms, tool_ms, conf)
+                else:
+                    result = act(name, args)
             except json.JSONDecodeError:
                 args = {}
                 result = fail("malformed_json", "Arguments were not valid JSON.",
@@ -434,9 +597,12 @@ if __name__ == "__main__":
         gate.GATE = None
     if gate.calibrated():
         v, f = gate.GATE["validation"], gate.GATE["fitted_on"]
-        print(f"gate on  · threshold {gate.threshold():.2f} · "
-              f"false-accept {v['false_accept']:.0%}, false-reject {v['false_reject']:.0%} "
+        risky = sorted(t["function"]["name"] for t in TOOLS
+                       if risk_of(t["function"]["name"]) == "destructive")
+        print(f"gate on  · safe {gate.threshold('safe'):.2f} · "
+              f"destructive {gate.threshold('destructive'):.2f} + spoken confirmation "
               f"({v['method']}, {f['clips']} clips, {f['misheard']} misheard)")
+        print(f"           needs confirming: {', '.join(risky) or 'nothing'}")
     else:
         print("gate off · no gate.json, so every transcript passing the rules is acted on. "
               "run calibrate.py")
@@ -450,12 +616,19 @@ if __name__ == "__main__":
             try:
                 said, sig, asr_ms = transcribe(audio, t0)
                 print("heard:", said)
-                call, conf, why = gate.verdict(sig)
-                if call == "reject":
+                why = gate.reject(sig)
+                if why:
                     print(f"  [dropped: {why}]")
+                    continue
+                if PENDING is not None:
+                    resolve_pending(said, sig, t0, asr_ms)
                     continue
                 if said.lower().strip(".!? ") in ("quit", "exit"):
                     break
+                # Only the loose bar here: this drops audio too poor to be worth a
+                # model call. What the action costs is priced after the model has
+                # picked a tool.
+                call, conf, why = gate.verdict(sig, "safe")
                 if call == "clarify":
                     print(f"  [{why}] asking again instead of guessing")
                     finish(said, t0, asr_ms, [], [], DIDNT_CATCH, "clarify", conf)

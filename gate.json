@@ -4,34 +4,42 @@
     "duration"
   ],
   "mean": [
-    -0.567765811528047,
+    -0.5756916498746157,
     1.5449462719298241
   ],
   "std": [
-    0.1777760191338279,
+    0.1573186861458861,
     0.8525061377112391
   ],
   "w": [
-    1.5571915986050688,
-    0.6694579596728063
+    1.5320297003851173,
+    0.9730695424514334
   ],
-  "b": 1.9639037278581724,
-  "threshold": 0.8,
+  "b": 2.3563781549942693,
+  "threshold": 0.75,
+  "thresholds": {
+    "safe": 0.65,
+    "destructive": 0.75
+  },
+  "budgets": {
+    "safe": 0.5,
+    "destructive": 0.1
+  },
   "asr_model": "mlx-community/whisper-small-mlx",
-  "asr_prompt": "Voice commands for a Mac: open Spotify, open Notes, play the music, pause, next song, what's playing, what's on my calendar, what's in my clipboard, what files are in my downloads, open Chrome.",
-  "prompt_id": "1b868ead0860",
-  "created": "2026-10-08T13:44:08",
+  "asr_prompt": "Voice commands for a Mac: open Spotify, open Notes, play the music, pause, next song, what's playing, what's on my calendar, what's in my clipboard, what files are in my downloads, open Chrome, trash the screenshots in my downloads, confirm, cancel.",
+  "prompt_id": "04941dd2967d",
+  "created": "2026-10-26T18:24:37",
   "rules_layer": {
     "dropped": 8,
     "real_commands_dropped": 0
   },
   "fitted_on": {
     "clips": 57,
-    "correct": 45,
-    "misheard": 12,
+    "correct": 46,
+    "misheard": 11,
     "by_category": {
       "clean": [
-        37,
+        38,
         39
       ],
       "distance": [
@@ -70,19 +78,19 @@
   },
   "validation": {
     "method": "leave-one-out",
-    "auc": 0.937,
-    "brier": 0.0945,
-    "brier_base_rate": 0.1662,
-    "false_accept": 0.0833,
+    "auc": 0.9209,
+    "brier": 0.091,
+    "brier_base_rate": 0.1557,
+    "false_accept": 0.0909,
     "false_accept_n": [
       1,
-      12
+      11
     ],
-    "false_accept_ci95": "1%-35%",
-    "false_reject": 0.1778,
+    "false_accept_ci95": "2%-38%",
+    "false_reject": 0.1739,
     "false_reject_n": [
       8,
-      45
+      46
     ],
     "false_reject_ci95": "9%-31%",
     "max_false_accept_budget": 0.1,
@@ -91,11 +99,11 @@
         "rules": 0,
         "false_accept": [
           0,
-          2
+          1
         ],
         "false_reject": [
           5,
-          37
+          38
         ]
       },
       "distance": {

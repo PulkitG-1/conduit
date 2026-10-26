@@ -3,8 +3,9 @@
 A voice agent for macOS. Hold a key, say what you want, your machine does it.
 Runs entirely on-device. No cloud API, no network call, no bill.
 
-**Status:** week 2. Actions answer in under a second, and it refuses to act when
-it isn't sure it heard you. The eval set is committed and reproducible.
+**Status:** week 3. Actions answer in under a second, it refuses to act when it
+isn't sure it heard you, and anything it cannot undo is read back before it
+runs. The eval set is committed and reproducible.
 
 ## Why
 
@@ -209,6 +210,92 @@ mishearing in the set.
 gate whose prompt no longer matches, because `avg_logprob` depends on what the
 decoder was primed with.
 
+## Actions that can't be undone
+
+The confidence gate above had the wrong shape. One threshold covered every
+action, so catching homophones meant refusing 13.5% of clean commands, and the
+agent was equally cautious about launching Notes and about deleting things.
+
+The gate now runs **after** the model picks a tool, because only then is there
+a price on being wrong.
+
+| tier | threshold | budget | acts on a mishearing | refuses a good command |
+|---|---|---|---|---|
+| safe | 0.65 | 50% | 4/11 (36%) | 3/46 (7%) |
+| destructive | 0.75 | 10% | 1/11 (9%) | 8/46 (17%) |
+
+Each threshold comes from its own false-accept budget, written down as a number
+rather than argued each time. A mishearing that opens the wrong app costs one
+keypress, so letting a third of them through buys back ten points of needless
+re-asks on every command. A mishearing that deletes files is not recoverable,
+so the bar is high and the action is read back before it runs.
+
+Everyday false-rejects went from 17% to 7% with no change to the signal, the
+features or the data. Only to where the decision happens.
+
+### The confirmation
+
+`trash_files` moves files to the Trash by kind and folder. Asking for it does
+not run it:
+
+    heard: trash the screenshots in my downloads
+      preview trash_files -> that will move 5 screenshots from Downloads
+    agent: That will move 5 screenshots from Downloads to the Trash, starting
+           with Screenshot 2026-10-26 at 11.00.00.png. Say confirm.  [proposed]
+      asr 300ms | llm 648ms | tool 53ms | TOTAL 1003ms
+
+    heard: Confirm.
+      tool trash_files -> moved 5 files to the Trash
+    agent: Moved 5 files to the Trash.  [confirmed]
+      asr 189ms | llm 0ms (0 calls) | tool 221ms | TOTAL 410ms
+
+**Zero model calls on the confirming turn.** The confirmation is a closed-set
+word match plus a confidence check. The model can propose a destructive action;
+it is never asked whether you agreed to one. What decides whether files move is
+not the model.
+
+Four properties, each with a test:
+
+- **Unlisted tools are destructive.** `risk_of()` reads from a list of *safe*
+  tools. A tool added later has to be declared safe on purpose; it cannot become
+  safe by being forgotten.
+- **The proposal carries its own arguments.** What runs is exactly what was read
+  back, not whatever the confirming turn parses into.
+- **Single use.** The proposal is taken off the shelf before it executes, so one
+  "confirm" cannot run it twice, and a failed execution leaves nothing armed.
+- **Everything that isn't a yes is a no.** Cancel words, unrecognised words, an
+  empty transcript, a confirmation heard below the safe threshold, and anything
+  older than 30 seconds all cancel. `test_approval.py` covers 13 of these.
+
+### Reading versus destroying
+
+The worst failure available to this agent is hearing a request to look at
+something as a request to delete it. Three adversarial cases cover it: "show me
+the screenshots in my downloads", "how many pdfs are in my documents", "what
+screenshots do I have on my desktop". All three must return `list_files`.
+
+| set | score |
+|---|---|
+| tuned (20) | 19 |
+| held-out (16) | 16 |
+| adversarial (9) | 6 |
+
+Adding the destructive tool caused no regressions, and both held-out argument
+checks passed. The three adversarial misses are older ones where small talk
+lands on `now_playing`. Worth noting what they have in common: every failure in
+this eval picks a *benign* tool. Nothing mistakes conversation for deletion.
+
+### Defense in depth, demonstrated by accident
+
+A live turn transcribed as "Trash the Screenscorter in my downloads."
+
+The ASR got it wrong. The gate passed it. The model still called
+`trash_files(kind="screenshots")`, because `kind` is an enum and "Screenscorter"
+is not in it. Then the confirmation read back "5 screenshots from Downloads"
+before anything moved.
+
+Four layers, one of them failed, and the outcome was still correct.
+
 ## Things I got wrong
 
 - **Enums don't make wrong answers unrepresentable.** 1.5b sent `{"app": "Safari"}` instead of `{"name": ...}` and invented an action called `volume_up`. The schema is only a hint. Arguments are now validated in code before any tool runs, which also fixed a KeyError that would have crashed the agent.
@@ -224,13 +311,14 @@ decoder was primed with.
 - **I chose the feature set three times and was wrong twice.** Four signals, picked before any adversarial clips existed: second from last. Then `n_tokens`, proposed with a confident mechanical story about `avg_logprob` being a mean over tokens: AUC 0.569, never helped once. The winner was `duration`, which I had rejected earlier with an equally confident story about it leaking category information.
 - **What fixed the first live failure was data, not features.** Same signal, same threshold, false-reject 11% to 5% purely because the positive class gained short commands recorded in a normal voice. 21 of my positives came from one session in September and all the negatives from October, so the gate was partly learning which day a clip was recorded. `calibrate.py` now reports class balance by date and says so.
 - **I changed two things at once and lost the ability to attribute a regression.** Prompt and temperature in the same step, then the gate got worse. Isolating it afterwards took an extra script.
+- **A nine-second tool call was a permission dialog.** The first Finder call took 9008 ms and I diagnosed an AppleEvent handshake. The handshake is 104 ms. The nine seconds was macOS asking whether this process may control Finder, and me reading it. Warming it at startup is still right, because that prompt should not appear mid-command, but "9s to 104ms" would have been a false optimisation claim.
 - **The report talked me into loosening a working rule.** It warned that a rule had caught a correctly-transcribed clip. The clip was silence, correctly transcribed as nothing, which is exactly what that rule is for. A metric that scores "dropped the silence" as a cost is the wrong metric.
 
 ## Known issues
 
-- A single global confidence threshold is the wrong shape. Catching homophones costs 13.5% of clean commands. The gate needs to run after tool selection so it can demand more confidence for actions that cannot be undone.
+- The 30-second confirmation window and the confirmation word list are both picked, not measured. Nothing says 30 is right.
+- `trash_files` works by kind and folder only. "the ones from last week" is not expressible, which is a limit of keeping arguments enumerable.
 - Homophones are the hardest case: the ASR gets 0 of 6 right, the gate catches 4 of the 5 that reach it, and each one costs a re-ask.
-- No approval step before a side-effecting action. Nothing it can currently do destroys anything, which is the only reason that is acceptable.
 - Sub-second commands can score worse than real mishearings while being transcribed correctly.
 - `turns.jsonl` now logs the confidence and which gate produced it, so the operating point can be checked against live turns. Not yet analysed.
 
@@ -248,7 +336,10 @@ and took the query path from about 2.3 s to 0.8 s.
 
 ## Tools
 
-open_app, playback, now_playing, get_calendar_today, get_clipboard, list_files
+open_app, playback, now_playing, get_calendar_today, get_clipboard, list_files, trash_files
+
+`trash_files` is the only one that needs confirming. Everything else is reversible by
+doing it again.
 
 ## Running
 
@@ -261,6 +352,7 @@ Hold right Option to talk. macOS will ask for Microphone, Accessibility and
 Input Monitoring permission for your terminal.
 
     python test_gate.py     # the gate's maths, no audio or models needed
+    python test_approval.py # the approval gate, 13 ways of getting it wrong
     python eval_tools.py    # tool-choice eval
     python asr_eval.py      # ASR eval across models and prompts
     python stats.py         # latency by model and turn type

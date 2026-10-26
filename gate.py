@@ -149,16 +149,39 @@ def confidence(sig):
     return 1.0 / (1.0 + math.exp(-max(min(z, 30.0), -30.0)))
 
 
-def threshold():
-    return GATE["threshold"] if GATE else 0.0
+def threshold(risk="destructive"):
+    """How much confidence is required before acting, by what the action costs.
+
+    Launching the wrong app costs a keypress, so the bar is low and a mishearing
+    getting through is cheap. Trashing the wrong files is not recoverable, so
+    the bar is high AND the action is read back for confirmation. One signal,
+    two prices, because the cost of being wrong is not the same in both
+    directions.
+
+    calibrate.py derives each from its own false-accept budget. Defaults to the
+    strict one: a caller that forgets to say what it is about to do gets the
+    careful threshold, not the loose one.
+    """
+    if GATE is None:
+        return 0.0
+    by_risk = GATE.get("thresholds")
+    if isinstance(by_risk, dict) and risk in by_risk:
+        return float(by_risk[risk])
+    return float(GATE.get("threshold", 0.0))   # gate.json from before risk tiers
 
 
-def verdict(sig):
-    """('reject'|'clarify'|'act', confidence, reason)."""
+def verdict(sig, risk="safe"):
+    """('reject'|'clarify'|'act', confidence, reason).
+
+    Called with risk="safe" before the model runs, which only drops audio too
+    poor to be worth a model call. The real decision happens after the model
+    has chosen a tool, when there is something to price.
+    """
     why = reject(sig)
     if why:
         return "reject", 0.0, why
     p = confidence(sig)
-    if p < threshold():
-        return "clarify", p, f"confidence {p:.2f} below {threshold():.2f}"
+    t = threshold(risk)
+    if p < t:
+        return "clarify", p, f"confidence {p:.2f} below {t:.2f}"
     return "act", p, ""
