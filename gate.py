@@ -23,7 +23,8 @@ import math
 import os
 import re
 
-GATE_FILE = "gate.json"
+# Next to this file, not the working directory, so every script finds the same one.
+GATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gate.json")
 
 # Bump when signals() changes shape, so cached signal dicts are invalidated
 # rather than silently missing a key.

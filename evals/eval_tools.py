@@ -1,3 +1,12 @@
+import os
+import sys
+
+# Run from anywhere: resolve the repo root, make conduit/gate importable, and
+# work from the root so labels.csv, evalset/, gate.json and recordings/ resolve.
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+os.chdir(ROOT)
+
 import json, statistics, time
 from openai import OpenAI
 from conduit import SYSTEM, TOOLS
@@ -13,8 +22,6 @@ TUNED = [
     ("skip this track", "playback", None),
     ("go back to the previous song", "playback", None),
     ("what's playing", "now_playing", None), ("what song is this", "now_playing", None),
-    ("what's on my calendar", "get_calendar_today", None),
-    ("do I have any meetings today", "get_calendar_today", None),
     ("what's in my clipboard", "get_clipboard", None),
     ("what did I just copy", "get_clipboard", None),
     ("what files are in my downloads", "list_files", None),
@@ -32,7 +39,6 @@ HELDOUT = [
     ("play the next one", "playback", {"action": "next"}),
     ("previous track please", "playback", {"action": "previous"}),
     ("who's singing this", "now_playing", None),
-    ("am I free this afternoon", "get_calendar_today", None),
     ("read me what I copied", "get_clipboard", None),
     ("anything new in my documents", "list_files", {"folder": "documents"}),
     ("what's on my desktop", "list_files", {"folder": "desktop"}),
@@ -104,3 +110,87 @@ for model in MODELS:
     print(f"\n{model:14} {'   '.join(scores)}   p50 {statistics.median(times):.0f}ms")
     for m in misses:
         print(m)
+
+
+# ---------------------------------------------------------------- compound requests
+#
+# Everything above grades the model's FIRST tool call. A request with more than
+# one step is graded on what the agent loop actually ran, so this drives the
+# real conduit.loop against the real model. Tool execution is faked, so running
+# the eval does not open apps or pause your music; the model still sees
+# realistic tool results and decides what to do next from them.
+
+import conduit
+
+COMPOUND = [
+    ("open Spotify and play some music", ["open_app", "playback"]),
+    ("pause the music and open Notes", ["playback", "open_app"]),
+    ("open Chrome and tell me what's in my downloads", ["open_app", "list_files"]),
+    ("skip this song and tell me what's playing", ["playback", "now_playing"]),
+    ("open Notes and then open Safari", ["open_app", "open_app"]),
+    ("play the next track and then open Slack", ["playback", "open_app"]),
+    ("open Calculator, then play the music", ["open_app", "playback"]),
+    # a destructive second step must stop at the proposal, not run
+    ("pause the music and trash the screenshots in my downloads",
+     ["playback", "trash_files"]),
+]
+
+# Compound support must not cost a single command its fast path.
+ONE_CALL = ["open Spotify", "pause", "next song", "open Chrome",
+            "what's playing", "what files are in my downloads"]
+
+RAN, OUT = [], {}
+FAKE = {"open_app": lambda a: f"opened {a.get('name')}",
+        "playback": lambda a: f"spotify {a.get('action')}",
+        "now_playing": lambda a: "Blinding Lights by The Weeknd",
+        "list_files": lambda a: f"3 items in {a.get('folder')}. Newest is notes.pdf",
+        "get_clipboard": lambda a: "meeting moved to 4pm"}
+
+
+def fake_act(name, args, preview=False):
+    RAN.append(name)
+    if preview:
+        return f"that will move 2 {args.get('kind')} from {args.get('folder')} to the Trash"
+    return FAKE.get(name, lambda a: conduit.fail("unknown_tool", name))(args)
+
+
+def fake_finish(user_text, t0, asr_ms, llm_ms, tool_ms, reply, path, conf=None):
+    OUT.update(reply=reply, path=path, calls=len(llm_ms), llm_ms=sum(llm_ms))
+
+
+conduit.act, conduit.finish = fake_act, fake_finish
+conduit.print = lambda *a, **k: None
+
+
+def drive(text):
+    RAN.clear()
+    OUT.clear()
+    conduit.PENDING = None
+    conduit.loop(text, time.perf_counter(), 0, 0.99)   # 0.99: the ASR is not on trial here
+    return list(RAN), dict(OUT)
+
+
+hits, ms, misses = 0, [], []
+for text, want in COMPOUND:
+    ran, out = drive(text)
+    ms.append(out.get("llm_ms", 0))
+    if sorted(ran) == sorted(want):
+        hits += 1
+    else:
+        misses.append(f"   compound miss: {text!r} -> ran {ran}  (wanted {want})  "
+                      f"said {out.get('reply')!r}")
+
+one, one_miss = 0, []
+for text in ONE_CALL:
+    ran, out = drive(text)
+    if out.get("calls") == 1 and len(ran) == 1:
+        one += 1
+    else:
+        one_miss.append(f"   fast-path miss: {text!r} took {out.get('calls')} model call(s), "
+                        f"ran {ran}")
+
+print(f"\n{conduit.LLM_MODEL:14} compound {hits}/{len(COMPOUND)}   "
+      f"single command in one model call {one}/{len(ONE_CALL)}   "
+      f"compound model time p50 {statistics.median(ms):.0f}ms")
+for m in misses + one_miss:
+    print(m)

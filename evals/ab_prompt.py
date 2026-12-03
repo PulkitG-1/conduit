@@ -4,8 +4,17 @@ The prompt and the decoder temperature were changed in the same step, so the
 regression that followed cannot be attributed. This isolates the prompt: same
 clips, same model, same temperature, same fit procedure, two prompt strings.
 
-Run:  python ab_prompt.py
+Run:  python evals/ab_prompt.py
 """
+
+import os
+import sys
+
+# Run from anywhere: resolve the repo root, make conduit/gate importable, and
+# work from the root so labels.csv, evalset/, gate.json and recordings/ resolve.
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+os.chdir(ROOT)
 import csv
 import os
 import re

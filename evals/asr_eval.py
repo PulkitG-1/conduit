@@ -1,3 +1,12 @@
+import os
+import sys
+
+# Run from anywhere: resolve the repo root, make conduit/gate importable, and
+# work from the root so labels.csv, evalset/, gate.json and recordings/ resolve.
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+os.chdir(ROOT)
+
 import csv, re, statistics, time, mlx_whisper
 from conduit import ASR_PROMPT
 

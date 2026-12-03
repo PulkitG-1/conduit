@@ -5,9 +5,18 @@ for the same words, the eval set is not representative of production and the
 number does not transfer. That is a bigger problem than the threshold being
 slightly wrong, so it is worth measuring before touching anything.
 
-Run:  python diagnose.py        last 8 live turns
-      python diagnose.py 20     last 20
+Run:  python evals/diagnose.py        last 8 live turns
+      python evals/diagnose.py 20     last 20
 """
+
+import os
+import sys
+
+# Run from anywhere: resolve the repo root, make conduit/gate importable, and
+# work from the root so labels.csv, evalset/, gate.json and recordings/ resolve.
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+os.chdir(ROOT)
 import csv
 import glob
 import os

@@ -5,6 +5,15 @@ unlabelled ones into evalset/ with what you actually said, so they become part
 of the suite anyone can rerun. collect.py is the other way in - it records
 adversarial clips to a script instead of harvesting real ones.
 """
+
+import os
+import sys
+
+# Run from anywhere: resolve the repo root, make conduit/gate importable, and
+# work from the root so labels.csv, evalset/, gate.json and recordings/ resolve.
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+os.chdir(ROOT)
 import csv, glob, os, shutil, subprocess, mlx_whisper
 from conduit import ASR_MODEL, ASR_PROMPT
 

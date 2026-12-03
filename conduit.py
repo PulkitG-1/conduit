@@ -7,7 +7,14 @@ from pynput import keyboard
 
 import gate
 
+# recordings/, tts_cache/, the Kokoro model files and turns.jsonl all live next
+# to this file. Run from anywhere.
+os.chdir(os.path.dirname(os.path.abspath(__file__)))
+
 ASR_MODEL = "mlx-community/whisper-small-mlx"
+# The prompt is part of the calibration. avg_logprob depends on what the decoder
+# was primed with, so gate.json records this exact string and the agent refuses a
+# gate fitted under a different one. Change it, then rerun evals/calibrate.py.
 ASR_PROMPT = ("Voice commands for a Mac: open Spotify, open Notes, play the music, "
               "pause, next song, what's playing, what's on my calendar, "
               "what's in my clipboard, what files are in my downloads, open Chrome, "
@@ -46,10 +53,6 @@ TOOLS = [
         "description": "Name of the track currently playing.",
         "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {
-        "name": "get_calendar_today",
-        "description": "Today's calendar events.",
-        "parameters": {"type": "object", "properties": {}}}},
-    {"type": "function", "function": {
         "name": "get_clipboard",
         "description": "Current clipboard contents.",
         "parameters": {"type": "object", "properties": {}}}},
@@ -74,8 +77,7 @@ TOOLS = [
 
 # Everything is destructive unless it is named here. A tool added later has to
 # be declared safe on purpose; it does not become safe by being forgotten.
-SAFE = {"open_app", "playback", "now_playing", "get_calendar_today",
-        "get_clipboard", "list_files"}
+SAFE = {"open_app", "playback", "now_playing", "get_clipboard", "list_files"}
 
 
 def risk_of(name):
@@ -151,9 +153,6 @@ def act(name, args, preview=False):   # args passed validate(), so enums are saf
         if code != 0:
             return fail("spotify_error", err or "Spotify did not respond.", "Spotify may not be open.")
         return out or "nothing playing"
-
-    if name == "get_calendar_today":
-        return "10:00 standup, 15:00 design review"
 
     if name == "get_clipboard":
         p = subprocess.run(["pbpaste"], capture_output=True, text=True)
@@ -400,7 +399,7 @@ def validate(name, args):
 
 ACTIONS = {"open_app", "playback"}
 # tools whose result is already a spoken answer: no second model call needed
-SPEAKABLE = {"now_playing", "get_calendar_today", "list_files"}
+SPEAKABLE = {"now_playing", "list_files"}
 
 
 def ok(result):
@@ -457,14 +456,19 @@ class Proposal:
         return time.monotonic() - self.at > CONFIRM_TTL
 
 
-def propose(name, args, user_text, t0, asr_ms, llm_ms, tool_ms, conf):
-    """Describe a destructive call and stop. Nothing runs until it is confirmed."""
+def propose(name, args, user_text, t0, asr_ms, llm_ms, tool_ms, conf, prefix=""):
+    """Describe a destructive call and stop. Nothing runs until it is confirmed.
+
+    `prefix` is what earlier steps of the same request already did, so "pause
+    the music and trash the screenshots" says "Paused." before asking.
+    """
     global PENDING
+    lead = f"{prefix} " if prefix else ""
     need = gate.threshold("destructive")
     if gate.calibrated() and (conf is None or conf < need):
         return finish(user_text, t0, asr_ms, llm_ms, tool_ms,
-                      "I think you asked me to delete something, but I'm not sure I "
-                      "heard it right. Say it again.", "refused_destructive", conf)
+                      lead + "I think you asked me to delete something, but I'm not sure "
+                      "I heard it right. Say it again.", "refused_destructive", conf)
 
     t = time.perf_counter()
     preview = act(name, args, preview=True)
@@ -473,14 +477,14 @@ def propose(name, args, user_text, t0, asr_ms, llm_ms, tool_ms, conf):
 
     if not ok(preview):
         return finish(user_text, t0, asr_ms, llm_ms, tool_ms,
-                      "Sorry, I couldn't check that.", "failed", conf)
+                      lead + "Sorry, I couldn't check that.", "failed", conf)
     if preview.startswith(NO_OP):
         return finish(user_text, t0, asr_ms, llm_ms, tool_ms,
-                      sentence(preview[len(NO_OP):]), "nothing", conf)
+                      lead + sentence(preview[len(NO_OP):]), "nothing", conf)
 
     PENDING = Proposal(name, args, preview, conf)
     return finish(user_text, t0, asr_ms, llm_ms, tool_ms,
-                  sentence(preview) + " Say confirm.", "proposed", conf)
+                  lead + sentence(preview) + " Say confirm.", "proposed", conf)
 
 
 def resolve_pending(said, sig, t0, asr_ms):
@@ -512,11 +516,43 @@ def resolve_pending(said, sig, t0, asr_ms):
     return finish(said, t0, asr_ms, [], tool_ms, sentence(result), "confirmed", conf)
 
 
+# Words that join two requests in one breath. Each one found is read as one
+# more action wanted: "open Spotify and play something" is two.
+STEP_JOINERS = re.compile(r"\b(?:and then|and|then|also|after that|plus)\b", re.I)
+
+
+def expected_steps(text):
+    """How many actions a request asks for, judged crudely from its joiners.
+
+    Overcounting costs one extra model call that finds nothing left to do.
+    Undercounting is what used to happen on every compound request: the fast
+    path returned after the first action and the rest was dropped without a
+    word. Of the two, overcounting is the one worth risking.
+    """
+    return 1 + len(STEP_JOINERS.findall(text or ""))
+
+
 def loop(user_text, t0, asr_ms, conf=None):
+    """One request, as many tool calls as it needs, and one spoken reply.
+
+    A single action still costs exactly one model call: the reply is built from
+    what the tool returned, not asked of the model. A request with more than one
+    step keeps going until each step has run, then speaks them in order. The
+    model is only asked to phrase something when a tool's output isn't already
+    a sentence.
+    """
     messages = [{"role": "system", "content": SYSTEM},
                 {"role": "user", "content": user_text}]
     llm_ms, tool_ms = [], []
     succeeded, failures = set(), {}
+    want = expected_steps(user_text)
+    spoken = []           # one sentence per step that finished, in order
+    steps = 0             # tool calls that succeeded
+    needs_model = False   # a step whose raw output isn't fit to read aloud
+    ran = set()           # (tool, args) already done in this request
+
+    def reply(text, path):
+        return finish(user_text, t0, asr_ms, llm_ms, tool_ms, text, path, conf)
 
     for _ in range(5):
         t = time.perf_counter()
@@ -524,34 +560,49 @@ def loop(user_text, t0, asr_ms, conf=None):
                                            tools=TOOLS, max_tokens=400, temperature=TEMP)
         llm_ms.append((time.perf_counter() - t) * 1000)
         m = r.choices[0].message
-
-        if not m.tool_calls and not (m.content or "").strip():
-            break   # at temperature 0 the same request returns the same nothing
+        text = (m.content or "").strip()
 
         if not m.tool_calls:
-            if unbacked_claim(m.content, succeeded):
-                return finish(user_text, t0, asr_ms, llm_ms, tool_ms,
-                              "I didn't manage to do that.", "caught_claim", conf)
-            return finish(user_text, t0, asr_ms, llm_ms, tool_ms, m.content, "model", conf)
+            if spoken:
+                # The model stopped calling tools partway through. Say what the
+                # tools actually did. Add the model's own sentence only when a
+                # step needed phrasing, and never one that claims something no
+                # tool did.
+                extra = ([text] if needs_model and text
+                         and not unbacked_claim(text, succeeded) else [])
+                return reply(" ".join(spoken + extra), "multi")
+            if not text:
+                break   # at temperature 0 the same request returns the same nothing
+            if unbacked_claim(text, succeeded):
+                return reply("I didn't manage to do that.", "caught_claim")
+            return reply(text, "model")
 
         messages.append({"role": "assistant", "content": m.content or "",
                          "tool_calls": [tc.model_dump() for tc in m.tool_calls]})
 
-        done, stuck = [], None
+        names, round_ok, stuck, new_steps = [], True, None, 0
         for tc in m.tool_calls:
             t = time.perf_counter()
             name = tc.function.name
+            names.append(name)
+            call, repeat = None, False
             try:
                 args = json.loads(tc.function.arguments)
                 err = validate(name, args)
+                call = (name, json.dumps(args, sort_keys=True))
                 if err:
                     result = fail("invalid_arguments", err,
                                   "Call the tool again using only the allowed arguments.")
+                elif call in ran:
+                    # Asked to keep going, a small model sometimes repeats the
+                    # step it just took. Running it twice would say it twice.
+                    result, repeat = "already done", True
                 elif risk_of(name) == "destructive":
                     # The gate moves here, after the model has chosen, because
-                    # only now is there a price on being wrong.
-                    return propose(name, args, user_text, t0, asr_ms,
-                                   llm_ms, tool_ms, conf)
+                    # only now is there a price on being wrong. Anything this
+                    # request already did is said first.
+                    return propose(name, args, user_text, t0, asr_ms, llm_ms, tool_ms,
+                                   conf, prefix=" ".join(spoken))
                 else:
                     result = act(name, args)
             except json.JSONDecodeError:
@@ -561,30 +612,47 @@ def loop(user_text, t0, asr_ms, conf=None):
             tool_ms.append((time.perf_counter() - t) * 1000)
             print(f"  tool {name} -> {result}")
             messages.append({"role": "tool", "tool_call_id": tc.id, "content": result})
-            done.append((name, args, result))
 
+            if repeat:
+                continue
             if ok(result):
+                ran.add(call)
                 succeeded.add(name)
+                steps += 1
+                new_steps += 1
+                if name in ACTIONS:
+                    spoken.append(confirm(name, args))
+                elif name in SPEAKABLE:
+                    spoken.append(sentence(result))
+                else:
+                    needs_model = True
             else:
+                round_ok = False
                 key = (name, json.dumps(args, sort_keys=True))
                 failures[key] = failures.get(key, 0) + 1
                 if failures[key] >= 2:
                     stuck = json.loads(result).get("message", "")
 
         if stuck is not None:   # same call, same failure, twice: retrying won't help
-            return finish(user_text, t0, asr_ms, llm_ms, tool_ms,
-                          f"Sorry, I couldn't do that. {stuck}", "stuck", conf)
+            lead = " ".join(spoken + ["Sorry, I couldn't do the rest."]) if spoken \
+                else "Sorry, I couldn't do that."
+            return reply(f"{lead} {stuck}", "stuck")
 
-        if all(n in SPEAKABLE and ok(res) for n, _, res in done):
-            return finish(user_text, t0, asr_ms, llm_ms, tool_ms,
-                          " ".join(res for _, _, res in done), "tool", conf)
+        if round_ok and new_steps == 0 and spoken:
+            return reply(" ".join(spoken), "multi")   # only repeats: nothing left to do
 
-        if all(n in ACTIONS and ok(res) for n, _, res in done):
-            return finish(user_text, t0, asr_ms, llm_ms, tool_ms,
-                          " ".join(confirm(n, a) for n, a, _ in done), "fast", conf)
+        if round_ok and steps >= want and not needs_model:
+            if want == 1 and all(n in ACTIONS for n in names):
+                path = "fast"
+            elif want == 1 and all(n in SPEAKABLE for n in names):
+                path = "tool"
+            else:
+                path = "multi"
+            return reply(" ".join(spoken), path)
 
-    finish(user_text, t0, asr_ms, llm_ms, tool_ms, "Sorry, I can't do that yet.", "failed",
-           conf)
+    if spoken:
+        return reply(" ".join(spoken + ["I couldn't do the rest."]), "partial")
+    return reply("Sorry, I can't do that yet.", "failed")
 
 
 if __name__ == "__main__":
@@ -593,7 +661,7 @@ if __name__ == "__main__":
     listener.start()
     if gate.calibrated() and gate.GATE.get("asr_prompt") not in (None, True, ASR_PROMPT):
         print("gate off · gate.json was fitted under a different ASR prompt, so its "
-              "threshold\n           no longer describes this decoder. run calibrate.py")
+              "threshold\n           no longer describes this decoder. run evals/calibrate.py")
         gate.GATE = None
     if gate.calibrated():
         v, f = gate.GATE["validation"], gate.GATE["fitted_on"]
@@ -605,7 +673,7 @@ if __name__ == "__main__":
         print(f"           needs confirming: {', '.join(risky) or 'nothing'}")
     else:
         print("gate off · no gate.json, so every transcript passing the rules is acted on. "
-              "run calibrate.py")
+              "run evals/calibrate.py")
     print("hold RIGHT OPTION to talk, release to send. say 'quit' or Ctrl+C to stop.")
     try:
         while True:

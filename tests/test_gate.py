@@ -1,7 +1,17 @@
 """Tests for the gate's maths. No audio, no models - synthetic signals only.
 
-Run: python test_gate.py
+Run: python tests/test_gate.py
 """
+
+import os
+import sys
+
+# Run from anywhere: resolve the repo root, make conduit/gate importable, and
+# work from the root so labels.csv, evalset/, gate.json and recordings/ resolve.
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "evals"))   # calibrate.py, the thing under test
+os.chdir(ROOT)
 import json, math, os, random, sys, types
 
 # Stub the heavy imports so calibrate can be imported in isolation.

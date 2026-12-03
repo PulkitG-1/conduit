@@ -5,8 +5,17 @@ proposed destructive action except one explicit, clearly-heard confirmation
 leaves the files where they are. A guard that is right most of the time is not
 a guard, so each way of being wrong gets its own case.
 
-Run: python test_approval.py
+Run: python tests/test_approval.py
 """
+
+import os
+import sys
+
+# Run from anywhere: resolve the repo root, make conduit/gate importable, and
+# work from the root so labels.csv, evalset/, gate.json and recordings/ resolve.
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+os.chdir(ROOT)
 import sys
 import types
 

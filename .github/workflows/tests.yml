@@ -1,0 +1,23 @@
+name: tests
+
+# The three suites need no microphone, no Whisper and no Ollama: everything that
+# touches hardware or a model is stubbed, so they run on a plain Linux runner.
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet numpy==2.5.3
+      - name: agent loop (single commands stay one model call; compound requests run every step)
+        run: .venv/bin/python tests/test_loop.py
+      - name: approval gate (every path except an explicit yes leaves files alone)
+        run: .venv/bin/python tests/test_approval.py
+      - name: confidence gate maths
+        run: .venv/bin/python tests/test_gate.py

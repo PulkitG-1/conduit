@@ -10,10 +10,10 @@ agent picks the right tool for a sentence it heard perfectly is a different
 failure, and it lives in eval_tools.py. Keeping them apart matters: mixing
 them produces a number that cannot tell you which half is broken.
 
-Run:  python collect.py              work through the adversarial script
-      python collect.py homophone    one category only
-      python collect.py --clean      record clean positives (see below)
-      python collect.py --list       show the script without recording
+Run:  python evals/collect.py              work through the adversarial script
+      python evals/collect.py homophone    one category only
+      python evals/collect.py --clean      record clean positives (see below)
+      python evals/collect.py --list       show the script without recording
 
 --clean matters as much as the adversarial set. The script below is almost all
 negatives, so a set built only from it splits the two classes by recording
@@ -24,6 +24,15 @@ clips in the SAME sitting as the adversarial ones.
 Controls per clip:  Enter to start, Enter to stop, then
                     Enter = keep · r = redo · s = skip · q = quit
 """
+
+import os
+import sys
+
+# Run from anywhere: resolve the repo root, make conduit/gate importable, and
+# work from the root so labels.csv, evalset/, gate.json and recordings/ resolve.
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+os.chdir(ROOT)
 
 import csv
 import os
@@ -208,7 +217,7 @@ def main():
             kept += 1
             print(f"    saved {path}\n")
 
-    print(f"\nkept {kept} clip(s). Next:  python calibrate.py")
+    print(f"\nkept {kept} clip(s). Next:  python evals/calibrate.py")
 
 
 if __name__ == "__main__":

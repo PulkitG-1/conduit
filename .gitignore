@@ -1,6 +1,11 @@
 .env
 .venv/
 __pycache__/
+.DS_Store
+
+# Week-one experiments, kept on disk and out of the repo. History has them.
+scratch/
+
 *.aiff
 turns.jsonl
 signals.json

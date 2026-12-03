@@ -1,10 +1,10 @@
 """Fit the confidence gate on labelled clips and report what it is worth.
 
-Run:  python calibrate.py                    fit, report, write gate.json
-      python calibrate.py --dry              report only, write nothing
-      python calibrate.py --fresh            ignore the cache, re-transcribe
-      python calibrate.py --features a,b     fit on exactly these signals
-      python calibrate.py --sweep            compare feature sets, write nothing
+Run:  python evals/calibrate.py                    fit, report, write gate.json
+      python evals/calibrate.py --dry              report only, write nothing
+      python evals/calibrate.py --fresh            ignore the cache, re-transcribe
+      python evals/calibrate.py --features a,b     fit on exactly these signals
+      python evals/calibrate.py --sweep            compare feature sets, write nothing
 
 What counts as a positive: Whisper's output matches what was actually said,
 after the same normalisation asr_eval.py uses. Everything else is a negative.
@@ -29,6 +29,15 @@ Two things this script refuses to do:
   estimate of the weights - but the numbers you judge it by are the
   leave-one-out ones.
 """
+
+import os
+import sys
+
+# Run from anywhere: resolve the repo root, make conduit/gate importable, and
+# work from the root so labels.csv, evalset/, gate.json and recordings/ resolve.
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+os.chdir(ROOT)
 
 import csv
 import hashlib
@@ -305,7 +314,7 @@ def main():
     if len(sessions) > 1 and not mixed:
         print("  WARNING: no single session contains both classes. Part of what the")
         print("  model separates is the recording session, not the transcript. Record")
-        print("  clean positives in the same sitting:  python collect.py --clean")
+        print("  clean positives in the same sitting:  python evals/collect.py --clean")
     elif len(sessions) > 1:
         share = sum(sum(sessions[d]) for d in mixed) / len(gated)
         print(f"  {len(mixed)} of {len(sessions)} session(s) carry both classes,"
@@ -325,7 +334,7 @@ def main():
         print("A threshold fitted on this would be a story about a handful of clips,")
         print("and shipping it turns a guess into something that looks like a"
               " measurement.")
-        print("\nRun  python collect.py  for more adversarial clips, then come back.")
+        print("\nRun  python evals/collect.py  for more adversarial clips, then come back.")
         print("No gate.json written - the agent keeps acting on every transcript that")
         print("passes the rules, which is honest about what has been established.")
         return
