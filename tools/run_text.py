@@ -6,31 +6,31 @@ Everything after that is the real agent with real tools: "open Notes" opens
 Notes, and a deletion is still read back and waits for a "confirm" turn.
 
     python tools/run_text.py "open Spotify and play some music"
-    python tools/run_text.py "open Chrome and tell me what's in my downloads"
+    python tools/run_text.py "trash the screenshots in my downloads" "confirm"
 """
 
 import os
 import sys
-
-# Run from anywhere: resolve the repo root, make conduit/gate importable, and
-# work from the root so labels.csv, evalset/, gate.json and recordings/ resolve.
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
-os.chdir(ROOT)
-
 import time
 
-import conduit
-import gate
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-conduit.speak = lambda text: 0.0        # print the reply, don't say it
-conduit.record = lambda *a, **k: None   # typed turns stay out of the latency log
-gate.confidence = lambda sig: 1.0       # typed, not heard
+from openai import OpenAI
+
+from conduit import config
+from conduit.__main__ import show_trace
+from conduit.agent import Agent
+from conduit.gate import Gate
+
+show_trace()
+llm = OpenAI(base_url=f"{config.LLM_URL}/v1", api_key="ollama")
+agent = Agent(llm, Gate.load(asr_prompt=config.ASR_PROMPT))
 
 for text in sys.argv[1:]:
     print(f"\n>>> {text}")
     t0 = time.perf_counter()
-    if conduit.PENDING is not None:     # the previous turn asked for a confirmation
-        conduit.resolve_pending(text, {}, t0, 0)
-    else:
-        conduit.loop(text, t0, 0, 1.0)
+    reply = agent.respond(text, conf=1.0)  # typed, not heard
+    ms = (time.perf_counter() - t0) * 1000
+    print(f"agent: {reply.text}  [{reply.path}, {len(reply.llm_ms)} model call(s), {ms:.0f}ms]")
+    if reply.speech != reply.text:
+        print(f"  says: {reply.speech}")
