@@ -20,3 +20,7 @@ recordings/
 *.wav
 !evalset/
 !evalset/*.wav
+
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/

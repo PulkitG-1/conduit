@@ -1,0 +1,5 @@
+# Checks only. None of the tests need a microphone, a model or macOS.
+numpy==2.5.3
+pytest==9.1.1
+ruff==0.16.9
+mypy==2.3.1
