@@ -1,0 +1,9 @@
+# Apple Silicon Mac, Python 3.12. Versions are the ones the numbers in the
+# README were measured with.
+mlx-whisper==0.4.3
+kokoro-onnx==0.6.1
+sounddevice==0.5.6
+soundfile==0.14.0
+numpy==2.5.3
+openai==3.16.0
+pynput==1.8.2
