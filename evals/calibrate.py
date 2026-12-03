@@ -33,7 +33,7 @@ Two things this script refuses to do:
 import os
 import sys
 
-# Run from anywhere: resolve the repo root, make conduit/gate importable, and
+# Run from anywhere: resolve the repo root, make the conduit package importable, and
 # work from the root so labels.csv, evalset/, gate.json and recordings/ resolve.
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -51,15 +51,13 @@ import time
 from datetime import datetime
 
 import numpy as np
-import soundfile as sf
-import mlx_whisper
 
-import gate
-from conduit import ASR_MODEL, ASR_PROMPT
+from conduit import gate
+from conduit.config import ASR_MODEL, ASR_PROMPT
 
 # avg_logprob depends on what the decoder was primed with, so a gate fitted
 # under one prompt does not describe another. Both the cache and gate.json
-# carry this, and conduit.py refuses a gate whose prompt no longer matches.
+# carry this, and the agent refuses a gate whose prompt no longer matches.
 PROMPT_ID = hashlib.sha1(ASR_PROMPT.encode()).hexdigest()[:12]
 
 LABELS = "labels.csv"
@@ -118,7 +116,8 @@ def norm(s):   # same rule as asr_eval.py, so "correct" means the same thing in 
 
 def collect():
     """[(file, category, truth, signals, y)] for every labelled clip on disk."""
-    rows = list(csv.DictReader(open(LABELS)))
+    with open(LABELS) as f:
+        rows = list(csv.DictReader(f))
     cached = {}
     if not FRESH and os.path.exists(CACHE):
         try:
@@ -139,6 +138,9 @@ def collect():
             continue
         key = f"{path}:{os.path.getmtime(path):.0f}"
         if key not in cached:
+            import mlx_whisper
+            import soundfile as sf
+
             audio, rate = sf.read(path, dtype="float32")
             res = mlx_whisper.transcribe(path, path_or_hf_repo=ASR_MODEL,
                                          language="en", initial_prompt=ASR_PROMPT, temperature=0.0)
@@ -186,8 +188,8 @@ def predict(vec, w, b, mean, std):
 
 def auc(scores, labels):
     """Mann-Whitney AUC. 0.5 is a coin flip; below 0.5 means the sign is backwards."""
-    pos = [s for s, l in zip(scores, labels) if l == 1]
-    neg = [s for s, l in zip(scores, labels) if l == 0]
+    pos = [s for s, y in zip(scores, labels, strict=True) if y == 1]
+    neg = [s for s, y in zip(scores, labels, strict=True) if y == 0]
     if not pos or not neg:
         return float("nan")
     return sum((p > n) + 0.5 * (p == n) for p in pos for n in neg) / (len(pos) * len(neg))
@@ -195,8 +197,8 @@ def auc(scores, labels):
 
 def rates(scores, labels, t):
     """(false_accept, false_reject, n_neg, n_pos) at threshold t."""
-    neg = [s for s, l in zip(scores, labels) if l == 0]
-    pos = [s for s, l in zip(scores, labels) if l == 1]
+    neg = [s for s, y in zip(scores, labels, strict=True) if y == 0]
+    pos = [s for s, y in zip(scores, labels, strict=True) if y == 1]
     fa = sum(s >= t for s in neg) / len(neg) if neg else float("nan")
     fr = sum(s < t for s in pos) / len(pos) if pos else float("nan")
     return fa, fr, len(neg), len(pos)
@@ -217,17 +219,17 @@ def reliability(scores, labels, bins=5):
     rows = []
     for i in range(bins):
         lo, hi = i / bins, (i + 1) / bins
-        inb = [(s, l) for s, l in zip(scores, labels)
+        inb = [(s, y) for s, y in zip(scores, labels, strict=True)
                if lo <= s < hi or (i == bins - 1 and s == 1.0)]
         if inb:
             rows.append((lo, hi, len(inb),
                          statistics.mean(s for s, _ in inb),
-                         statistics.mean(l for _, l in inb)))
+                         statistics.mean(y for _, y in inb)))
     return rows
 
 
 def brier(scores, labels):
-    return statistics.mean((s - l) ** 2 for s, l in zip(scores, labels))
+    return statistics.mean((s - y) ** 2 for s, y in zip(scores, labels, strict=True))
 
 
 def loo_scores(X, y):
@@ -280,7 +282,7 @@ def main():
     # nothing for it scores as y=1, but dropping it is exactly right, not a
     # cost. Only a REAL command caught by a rule is a bug worth warning about.
     wrongly = [d for d in ruled if d[4] == 1 and d[2].strip()]
-    for path, cat, truth, sig, y in ruled:
+    for _path, cat, truth, sig, _y in ruled:
         print(f"  {cat:11} {gate.reject(sig):34} said {truth[:24]!r:26}"
               f" heard {sig['text'][:24]!r}")
     if not ruled:
@@ -452,7 +454,7 @@ def main():
 
     w, b, mean, std = fit(X, y)
     print("\nweights (standardised, so comparable to each other)")
-    for f, wi in zip(FEATURES, w):
+    for f, wi in zip(FEATURES, w, strict=True):
         print(f"  {f:20} {wi:+.3f}")
     print(f"  {'bias':20} {b:+.3f}")
 
@@ -485,7 +487,7 @@ def main():
     else:
         with open(gate.GATE_FILE, "w") as f:
             json.dump(out, f, indent=2)
-        print(f"\nwrote {gate.GATE_FILE}. conduit.py picks it up on next start.")
+        print(f"\nwrote {gate.GATE_FILE}. python -m conduit picks it up on next start.")
     print(f"took {time.perf_counter() - t0:.1f}s")
 
 

@@ -1,220 +1,182 @@
-"""Tests for the approval gate. No audio, no models, no files harmed.
+"""The confirmation flow for destructive tools.
 
-The claim being tested is narrow and worth stating: every path out of a
-proposed destructive action except one explicit, clearly-heard confirmation
-leaves the files where they are. A guard that is right most of the time is not
-a guard, so each way of being wrong gets its own case.
-
-Run: python tests/test_approval.py
+These use the real ``tools.preview`` and ``tools.run``; only the two functions
+that read the disk and call Finder are replaced. The question every test asks:
+under what conditions do files actually reach the Trash?
 """
 
-import os
-import sys
+from __future__ import annotations
 
-# Run from anywhere: resolve the repo root, make conduit/gate importable, and
-# work from the root so labels.csv, evalset/, gate.json and recordings/ resolve.
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
-os.chdir(ROOT)
-import sys
-import types
+import pytest
+from fakes import TEST_GATE, Call, Clock, Model, calls
 
-# Stub everything that touches hardware or the network, before importing conduit.
-_sd = types.ModuleType("sounddevice")
-
-
-class _Stream:
-    def __init__(self, **kw):
-        pass
-
-    def start(self):
-        pass
-
-    def stop(self):
-        pass
-
-
-_sd.InputStream = _Stream
-_sd.play = _sd.stop = _sd.wait = lambda *a, **k: None
-
-_sf = types.ModuleType("soundfile")
-_sf.write = lambda *a, **k: None
-_sf.read = lambda *a, **k: (None, 16000)
-
-_mw = types.ModuleType("mlx_whisper")
-_mw.transcribe = lambda *a, **k: {"text": "", "segments": []}
-
-_oa = types.ModuleType("openai")
-_oa.OpenAI = lambda **k: types.SimpleNamespace(
-    chat=types.SimpleNamespace(completions=types.SimpleNamespace(
-        create=lambda **kw: None)))
-
-_pk = types.ModuleType("pynput.keyboard")
-_pk.Key = types.SimpleNamespace(alt_r="alt_r")
-_pk.Listener = lambda **kw: types.SimpleNamespace(start=lambda: None, stop=lambda: None)
-_pn = types.ModuleType("pynput")
-_pn.keyboard = _pk
-
-for name, mod in [("sounddevice", _sd), ("soundfile", _sf), ("mlx_whisper", _mw),
-                  ("openai", _oa), ("pynput", _pn), ("pynput.keyboard", _pk)]:
-    sys.modules.setdefault(name, mod)
-
-import conduit
-import gate
-
-FAILS = []
-SAID = []        # what the agent said, per turn
-TRASHED = []     # every path that actually reached the Trash
-
-
-def check(cond, msg):
-    print(("  ok   " if cond else "  FAIL ") + msg)
-    if not cond:
-        FAILS.append(msg)
-
-
-def fake_finish(user_text, t0, asr_ms, llm_ms, tool_ms, reply, path, conf=None):
-    SAID.append({"reply": reply, "path": path, "conf": conf})
-    return path
-
-
-conduit.finish = fake_finish
-conduit.to_trash = lambda paths: (TRASHED.extend(paths), (0, ""))[1]
-gate.GATE = {"thresholds": {"safe": 0.50, "destructive": 0.80}, "threshold": 0.80}
+from conduit import tools
+from conduit.agent import CONFIRM_TTL, Agent
 
 FILES = [f"/Users/x/Downloads/Screenshot {i}.png" for i in range(1, 13)]
-conduit.matching = lambda folder, kind: list(FILES) if kind == "screenshots" else []
-
 ARGS = {"folder": "Downloads", "kind": "screenshots"}
 
 
-def reset(conf=0.95):
-    SAID.clear()
-    TRASHED.clear()
-    conduit.PENDING = None
-    gate.confidence = lambda sig: conf
+@pytest.fixture
+def trashed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every path that reached the Trash."""
+    out: list[str] = []
+
+    def to_trash(paths: list[str]) -> tuple[int, str]:
+        out.extend(paths)
+        return 0, ""
+
+    monkeypatch.setattr(tools, "to_trash", to_trash)
+    monkeypatch.setattr(tools, "matching",
+                        lambda folder, kind: list(FILES) if kind == "screenshots" else [])
+    return out
 
 
-def offer(conf=0.95):
-    """Get to the point where a destructive call is waiting on a yes."""
-    reset(conf)
-    conduit.propose("trash_files", dict(ARGS), "trash the screenshots", 0.0, 0, [], [], conf)
+@pytest.fixture
+def clock() -> Clock:
+    return Clock()
 
 
-def answer(text, conf=0.95):
-    gate.confidence = lambda sig: conf
-    conduit.resolve_pending(text, {}, 0.0, 0)
+def offer(clock: Clock, conf: float | None = 0.95, args: dict | None = None) -> tuple[Agent, str]:
+    """An agent asked to trash something. Returns it and what it said."""
+    model = Model(calls(Call("trash_files", **(args or ARGS))))
+    agent = Agent(model, TEST_GATE, clock=clock)
+    reply = agent.respond("trash the screenshots in my downloads", conf)
+    return agent, reply.path
 
 
-print("\nrisk tiers")
-check(conduit.risk_of("open_app") == "safe", "a listed tool is safe")
-check(conduit.risk_of("list_files") == "safe", "reading a folder is safe")
-check(conduit.risk_of("trash_files") == "destructive", "trashing files is destructive")
-check(conduit.risk_of("send_all_my_money") == "destructive",
-      "an UNLISTED tool is destructive, so a tool added later cannot become safe "
-      "by being forgotten")
+@pytest.mark.parametrize(("tool", "risk"), [
+    ("open_app", "safe"),
+    ("list_files", "safe"),
+    ("trash_files", "destructive"),
+    # An UNLISTED tool is destructive, so a tool added later cannot become safe
+    # by being forgotten.
+    ("send_all_my_money", "destructive"),
+])
+def test_risk_tiers(tool: str, risk: str) -> None:
+    assert tools.risk_of(tool) == risk
 
-print("\nproposing")
-offer()
-check(not TRASHED, "proposing trashes nothing")
-check(conduit.PENDING is not None, "a proposal is left waiting")
-check("12" in SAID[-1]["reply"], "it says how many files (" + SAID[-1]["reply"] + ")")
-check("Screenshot 1.png" in SAID[-1]["reply"], "and names one of them")
-check(SAID[-1]["reply"].endswith("Say confirm."), "and says how to confirm")
-check(SAID[-1]["path"] == "proposed", "logged as proposed")
 
-reset()
-conduit.propose("trash_files", {"folder": "Downloads", "kind": "pdfs"},
-                "trash the pdfs", 0.0, 0, [], [], 0.95)
-check(conduit.PENDING is None, "nothing matching means nothing to confirm")
-check(not TRASHED, "and nothing trashed")
+class TestProposing:
+    def test_proposing_trashes_nothing_and_waits(self, trashed, clock) -> None:
+        agent, path = offer(clock)
+        assert not trashed
+        assert agent.pending is not None
+        assert path == "proposed"
 
-print("\nthe original command has to be heard well")
-reset(conf=0.60)
-conduit.propose("trash_files", dict(ARGS), "trash the screenshots", 0.0, 0, [], [], 0.60)
-check(conduit.PENDING is None, "0.60 is under the destructive bar, so no proposal")
-check(SAID[-1]["path"] == "refused_destructive", "logged as refused")
-check(not TRASHED, "nothing trashed")
+    def test_the_read_back(self, trashed, clock) -> None:
+        model = Model(calls(Call("trash_files", **ARGS)))
+        reply = Agent(model, TEST_GATE, clock=clock).respond("trash the screenshots", 0.95)
+        assert "12" in reply.text  # how many
+        assert "Screenshot 1.png" in reply.text  # one of them, on screen
+        assert reply.text.endswith("Say confirm.")
+        assert "Screenshot 1" not in reply.speech  # but not read out
+        assert reply.speech == ("That will move 12 screenshots from Downloads to the Trash. "
+                                "Say confirm.")
 
-reset(conf=None)
-conduit.propose("trash_files", dict(ARGS), "trash the screenshots", 0.0, 0, [], [], None)
-check(conduit.PENDING is None, "no confidence at all is treated as not enough")
+    def test_nothing_matching_means_nothing_to_confirm(self, trashed, clock) -> None:
+        agent, path = offer(clock, args={"folder": "Downloads", "kind": "pdfs"})
+        assert agent.pending is None and path == "nothing"
+        assert not trashed
 
-print("\nconfirming")
-offer()
-answer("confirm")
-check(TRASHED == FILES, "an explicit confirm runs it, on all 12 files")
-check(SAID[-1]["path"] == "confirmed", "logged as confirmed")
-check(conduit.PENDING is None, "and the proposal is spent")
+    def test_an_unreadable_folder_proposes_nothing(self, trashed, clock, monkeypatch) -> None:
+        monkeypatch.setattr(tools, "matching", lambda folder, kind: None)
+        agent, path = offer(clock)
+        assert agent.pending is None and path == "failed"
 
-for word in ["confirmed", "go ahead", "do it"]:
-    offer()
-    answer(word)
-    check(len(TRASHED) == 12, f"'{word}' also confirms")
 
-offer()
-answer("Confirm.")
-check(len(TRASHED) == 12, "punctuation and case don't matter")
+class TestTheCommandHasToBeHeardWell:
+    def test_under_the_destructive_bar_is_refused(self, trashed, clock) -> None:
+        agent, path = offer(clock, conf=0.60)
+        assert agent.pending is None
+        assert path == "refused_destructive"
+        assert not trashed
 
-print("\nevery other answer leaves the files alone")
-for word in ["cancel", "no", "stop", "never mind", "forget it"]:
-    offer()
-    answer(word)
-    check(not TRASHED, f"'{word}' cancels")
-    check(conduit.PENDING is None, f"'{word}' clears the proposal")
+    def test_no_confidence_at_all_is_not_enough(self, trashed, clock) -> None:
+        agent, _ = offer(clock, conf=None)
+        assert agent.pending is None
 
-for word in ["open notes", "yes", "sure", "ok", "what", "confirm the booking", ""]:
-    offer()
-    answer(word)
-    check(not TRASHED, f"'{word}' is not a confirmation, so nothing runs")
-    check(conduit.PENDING is None, f"'{word}' clears the proposal")
 
-print("\nthe confirmation itself has to be heard")
-offer()
-answer("confirm", conf=0.40)
-check(not TRASHED, "a confirmation heard at 0.40 is not acted on")
-check(SAID[-1]["path"] == "cancelled", "and it cancels rather than waiting")
+class TestConfirming:
+    def test_an_explicit_confirm_runs_it_once(self, trashed, clock) -> None:
+        agent, _ = offer(clock)
+        reply = agent.respond("confirm", 0.95)
+        assert trashed == FILES
+        assert reply.path == "confirmed"
+        assert reply.text == "Moved 12 files to the Trash."
+        assert agent.pending is None
 
-print("\ntime")
-offer()
-conduit.PENDING.at -= conduit.CONFIRM_TTL + 1
-answer("confirm")
-check(not TRASHED, "an expired proposal is not confirmable")
-check(SAID[-1]["path"] == "expired", "logged as expired")
+    @pytest.mark.parametrize("word", ["confirmed", "go ahead", "do it", "Confirm.", "DO IT!"])
+    def test_other_confirmations(self, trashed, clock, word: str) -> None:
+        agent, _ = offer(clock)
+        agent.respond(word, 0.95)
+        assert len(trashed) == 12
 
-print("\nsingle use")
-offer()
-answer("confirm")
-first = len(TRASHED)
-answer_failed = False
-try:
-    answer("confirm")
-except AttributeError:
-    answer_failed = True      # PENDING is None: there is nothing to confirm twice
-check(conduit.PENDING is None and (answer_failed or len(TRASHED) == first),
-      "one confirm cannot run the same action twice")
+    def test_confirming_costs_no_model_call(self, trashed, clock) -> None:
+        agent, _ = offer(clock)
+        reply = agent.respond("confirm", 0.95)  # the scripted model has nothing left
+        assert reply.llm_ms == []
 
-print("\nwhat runs is what was described")
-offer()
-conduit.PENDING.args["kind"] = "screenshots"
-stored = dict(conduit.PENDING.args)
-answer("confirm")
-check(TRASHED == FILES, "execution uses the arguments that were read back, not the "
-      "confirming turn's text")
-check(stored == ARGS, "and those arguments are the ones that were proposed")
 
-print("\nfailure still clears the proposal")
-offer()
-conduit.to_trash = lambda paths: (1, "Finder refused")
-answer("confirm")
-check(conduit.PENDING is None, "a failed execution does not leave a proposal armed")
-check(SAID[-1]["path"] == "failed", "logged as failed")
-conduit.to_trash = lambda paths: (TRASHED.extend(paths), (0, ""))[1]
+class TestEveryOtherAnswerLeavesTheFilesAlone:
+    @pytest.mark.parametrize("word", ["cancel", "no", "stop", "never mind", "forget it"])
+    def test_cancel_words(self, trashed, clock, word: str) -> None:
+        agent, _ = offer(clock)
+        reply = agent.respond(word, 0.95)
+        assert not trashed and agent.pending is None
+        assert reply.text == "Cancelled."
 
-print()
-if FAILS:
-    print(f"{len(FAILS)} FAILED:")
-    for m in FAILS:
-        print("  -", m)
-    sys.exit(1)
-print("all passed")
+    @pytest.mark.parametrize("word", ["open notes", "yes", "sure", "ok", "what",
+                                      "confirm the booking", ""])
+    def test_anything_else(self, trashed, clock, word: str) -> None:
+        agent, _ = offer(clock)
+        reply = agent.respond(word, 0.95)
+        assert not trashed and agent.pending is None
+        assert reply.path == "cancelled"
+
+    def test_a_confirmation_heard_badly_cancels(self, trashed, clock) -> None:
+        agent, _ = offer(clock)
+        reply = agent.respond("confirm", 0.40)
+        assert not trashed and reply.path == "cancelled"
+
+
+class TestTime:
+    def test_within_the_window_is_confirmable(self, trashed, clock) -> None:
+        agent, _ = offer(clock)
+        clock.now += CONFIRM_TTL - 1
+        agent.respond("confirm", 0.95)
+        assert trashed == FILES
+
+    def test_an_expired_proposal_is_not(self, trashed, clock) -> None:
+        agent, _ = offer(clock)
+        clock.now += CONFIRM_TTL + 1
+        reply = agent.respond("confirm", 0.95)
+        assert not trashed and reply.path == "expired"
+
+
+class TestSingleUseAndExactness:
+    def test_one_confirm_cannot_run_twice(self, trashed, clock) -> None:
+        agent, _ = offer(clock)
+        agent.respond("confirm", 0.95)
+        reply = agent.respond("confirm", 0.95)
+        assert reply.path == "nothing_pending"
+        assert len(trashed) == 12
+
+    @pytest.mark.parametrize("word", ["Confirm.", "go ahead", "do it"])
+    def test_a_confirmation_with_nothing_waiting_never_reaches_the_model(self, word) -> None:
+        model = Model()  # an empty script: any model call fails the test
+        reply = Agent(model, TEST_GATE).respond(word, 0.95)
+        assert reply.path == "nothing_pending" and model.asked == 0
+
+    def test_what_runs_is_what_was_read_back(self, trashed, clock) -> None:
+        agent, _ = offer(clock)
+        assert agent.pending is not None
+        assert agent.pending.args == ARGS
+        agent.respond("confirm", 0.95)
+        assert trashed == FILES
+
+    def test_a_failed_execution_does_not_stay_armed(self, trashed, clock, monkeypatch) -> None:
+        agent, _ = offer(clock)
+        monkeypatch.setattr(tools, "to_trash", lambda paths: (1, "Finder refused"))
+        reply = agent.respond("confirm", 0.95)
+        assert agent.pending is None and reply.path == "failed"
