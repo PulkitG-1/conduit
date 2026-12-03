@@ -18,7 +18,7 @@ jobs:
       - name: install
         run: pip install --quiet -r requirements-dev.txt
       - name: lint
-        run: ruff check conduit tests
+        run: ruff check .
       - name: types
         run: mypy
       - name: tests
