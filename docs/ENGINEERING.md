@@ -15,6 +15,7 @@ MLX, qwen2.5:3b at temperature 0 through Ollama, Kokoro 82M on ONNX.
 - [Confirming what can't be undone](#confirming-what-cant-be-undone)
 - [More than one thing per sentence](#more-than-one-thing-per-sentence)
 - [Speech output](#speech-output)
+- [How the code is organised](#how-the-code-is-organised)
 - [Things I got wrong](#things-i-got-wrong)
 - [Known issues](#known-issues)
 
@@ -33,6 +34,7 @@ it's what this table reports. `tools/stats.py` prints both.
 | single action ("open Notes") | 1 model call, reply built from the tool result | 30 | 875 ms | 1462 ms |
 | two-step request | a model call per step, or one if it asks for both | 3 | 1544 ms | |
 | query ("what's playing") | 1 model call, the tool's output is the reply | 3 | 1443 ms | |
+| query, sentence-pipelined speech | same, spoken a sentence at a time | 2 | 1115 and 1184 ms | |
 | didn't catch that | no model call, pre-generated line | 9 | 174 ms | 327 ms |
 | read-back ("trash the screenshots") | 1 model call plus a dry run | 4 | 2181 ms | |
 | confirmation ("confirm") | no model call | 2 | 410 and 937 ms | |
@@ -45,9 +47,12 @@ is generated once and cached, and 27 of the 30 were. Queries and read-backs say
 something new each time, a track name or a filename, so they wait on Kokoro:
 615 ms median for a short sentence and 2 to 3 s for the long read-back. An
 earlier version of this table reported ready time for those rows (about 800 ms
-for a query) as if it were heard time. Playing the speech as it's generated
-instead of after is the obvious next fix; it was measured in an early experiment
-and not shipped.
+for a query) as if it were heard time.
+
+The fix shipped in two parts, described under [speech output](#speech-output):
+speech is synthesised and played a sentence at a time, and filenames are shown
+but not spoken. The new row is two live queries, too few for a percentile, so
+both are given. The read-back row has not been re-measured since.
 
 Where the time goes on an action, p50: 267 ms speech recognition, 462 ms model,
 the rest is the tool and audio. The model is still the biggest share.
@@ -139,7 +144,7 @@ from. On the first version of this table (23 clean clips) small+prompt won
 Naming a command in the prompt lifts both its transcription and its confidence.
 Adding "open Notes" moved that command's median `avg_logprob` from -0.612 to
 -0.538 and exact match from 44 to 46. The prompt is therefore part of the
-calibration: `gate.json` records the exact string, and `conduit.py` refuses a
+calibration: `gate.json` records the exact string, and the agent refuses a
 gate fitted under a different one.
 
 Decoding is pinned to `temperature=0.0`. mlx-whisper's default retries at rising
@@ -155,7 +160,7 @@ The agent's worst failure was acting on a wrong transcript with full confidence.
 Typing the garbled text straight in reproduces it, so this was the agent, not
 the ASR.
 
-Two layers in `gate.py`, separate because they fail differently.
+Two layers in `conduit/gate.py`, separate because they fail differently.
 
 **Rules** (`gate.reject`) catch output that cannot be real speech: empty
 strings, Whisper's known filler on silence ("Thank you."), more than 30
@@ -286,11 +291,15 @@ run it:
       preview trash_files -> that will move 5 screenshots from Downloads to the Trash, ...
     agent: That will move 5 screenshots from Downloads to the Trash, starting with
            Screenshot 2026-10-26 at 11.00.00.png. Say confirm.  [proposed]
-      asr 300ms | llm 648ms (1 calls) | tool 53ms | TOTAL 1003ms
+      asr 300ms | llm 648ms (1 calls) | tool 53ms | ready 1003ms
     heard: Confirm.
       tool trash_files -> moved 5 files to the Trash
     agent: Moved 5 files to the Trash.  [confirmed]
-      asr 189ms | llm 0ms (0 calls) | tool 221ms | TOTAL 410ms
+      asr 189ms | llm 0ms (0 calls) | tool 221ms | ready 410ms
+
+The filename is there so the screen can be checked. It is no longer spoken: the
+voice says "That will move 5 screenshots from Downloads to the Trash. Say
+confirm." A filename takes seconds to synthesise and can't be checked by ear.
 
 **No model call on the confirming turn.** The confirmation is a closed-set word
 match plus a confidence check. The model can propose a destructive action; it is
@@ -309,6 +318,10 @@ Four properties, each tested in `tests/test_approval.py`:
   empty transcript, a confirmation heard below the safe threshold, and anything
   older than 30 seconds all cancel. "yes", "sure" and "ok" are deliberately not
   confirmations.
+- **A confirmation with nothing waiting never reaches the model.** Found live:
+  "Confirm." with no proposal went to the model, which read it as a request and
+  called `now_playing`. It now gets "There's nothing waiting to be confirmed."
+  with no model call.
 
 ### Defense in depth, demonstrated by accident
 
@@ -318,6 +331,14 @@ The ASR got it wrong. The gate passed it. The model still called
 `trash_files(kind="screenshots")`, because `kind` is an enum and "Screenscorter"
 isn't in it. Then the read-back said "5 screenshots from Downloads" before
 anything moved. Four layers, one failed, and the outcome was still correct.
+
+It happened again on 4 December, worse. "Trash the screenshots in my downloads"
+was heard as "Trash the screen, it's not in my downloads" at confidence 0.994,
+well over the destructive bar, and the model then chose the wrong folder,
+Desktop. Two layers failed. Nothing moved, because no screenshots matched; had
+any matched, the read-back would have named Desktop and waited. A confidence of
+0.994 on a mishearing is the case the spoken confirmation exists for: the gate
+measures how sure the decoder is, not whether it is right.
 
 ---
 
@@ -337,7 +358,7 @@ without asking the model to summarise:
       tool open_app -> opened Spotify
       tool playback -> spotify play
     agent: Opened Spotify. Playing.  [multi]
-      asr 263ms | llm 961ms (2 calls) | tool 299ms | TOTAL 1525ms | tts 444ms
+      asr 263ms | llm 961ms (2 calls) | tool 299ms | ready 1525ms | heard 1969ms
 
 In three live runs the model asked for the steps one at a time once (two model
 calls, above) and for both at once twice (one call, 1217 ms and 1544 ms). The
@@ -358,7 +379,7 @@ The details that make it safe rather than merely longer:
   screenshots" pauses, then reads back the trash and waits, and the reply says
   "Paused." before asking.
 
-`tests/test_loop.py` drives the real loop with a scripted model and checks all of
+`tests/test_agent.py` drives the real agent with a scripted model and checks all of
 this, including that single commands take one call. Against the real model:
 
 | | qwen2.5:3b |
@@ -377,10 +398,54 @@ claimed, which is the property that matters most, but the request was half-done.
 
 Kokoro (82M, ONNX, CPU) replaced the macOS `say` voice. Its first call costs
 about 800 ms of setup, paid at startup; after that a short sentence takes 240 to
-320 ms and a long one, like a deletion read-back with a filename in it, two to
-three seconds. Spoken lines are cached to disk, so repeated confirmations cost nothing and
-the common commands got faster than they were with `say`. Pressing the hotkey
-while it speaks cuts it off and starts listening.
+550 ms and a long one, like a read-back with a filename in it, two to three
+seconds. Three changes took that off the critical path:
+
+- **A sentence at a time.** Replies are split into sentences and each is cached
+  on its own, so "Opened Spotify. Playing." is two cache hits rather than one
+  miss. Only the first sentence has to be synthesised before sound starts; the
+  next is made while this one plays. `tts_ms` in `turns.jsonl` is now the time to
+  the first sound, which is also what it measured before, when nothing played
+  until everything was made.
+- **Show the filename, don't say it.** `text.for_ear` turns "Screenshot
+  2026-12-04 at 11.00.00.png" into "a screenshot" and drops extensions. The
+  printed reply keeps them, because the screen is where they can be checked.
+- **One speaker stream for the whole session.** Interrupting used to call
+  `sd.stop()` from the hotkey thread while CoreAudio was mid-callback, which
+  printed `err=-50` on every barge-in. The output stream now stays open and
+  plays from a queue; cutting a reply off is emptying the queue. Two live
+  interrupts since, no warning.
+
+Pressing the hotkey while it speaks, or while it is still synthesising, cuts it
+off and starts listening. Pressing it while the model is still deciding does
+nothing, so a reply can't be cancelled before it has started.
+
+---
+
+## How the code is organised
+
+```
+conduit/__main__.py   mic, speaker, Whisper, Kokoro, Ollama client, hotkey. Nothing else opens hardware.
+conduit/agent.py      Agent.respond(text, confidence) -> Reply. The loop and the confirmation flow.
+conduit/gate.py       reject() rules, Gate.load() / confidence() / threshold() / verdict()
+conduit/tools.py      schemas, risk tiers, run(), preview()
+conduit/speech.py     Ears (Whisper), Voice (Kokoro + cache + pipelining), SayVoice fallback
+conduit/audio.py      Recorder and Player: streams opened once, never stopped
+conduit/text.py       sentence(), for_ear(), split_sentences()
+```
+
+Importing any module loads no audio library and no model; CI checks the package
+imports with none of them installed. The agent takes its model client, gate,
+tool runner, previewer and clock as constructor arguments, so the same class
+runs live, under `evals/eval_tools.py` against the real model with faked tools,
+and in `pytest` against a scripted model. The audio classes take their stream
+constructors the same way, which is how the barge-in and pre-roll behaviour is
+tested without a sound card.
+
+The safety-critical rules were checked by breaking them: letting any word
+confirm, making unlisted tools safe, removing the confirmation timeout, making
+`stop()` leave audio queued, and two changes to the compound loop. Each one
+fails the suite.
 
 ---
 
@@ -402,6 +467,8 @@ while it speaks cuts it off and starts listening.
 - **A nine-second tool call was a permission dialog.** The first Finder call took 9008 ms and I diagnosed an AppleEvent handshake. The handshake is 104 ms. The nine seconds was macOS asking whether this process may control Finder, and me reading it. Warming it at startup is still right, but "9 s to 104 ms" would have been a false optimisation claim.
 - **The report talked me into loosening a working rule.** It warned that a rule had caught a correctly transcribed clip. The clip was silence, correctly transcribed as nothing, which is exactly what that rule is for.
 - **The fast path silently dropped the second half of every compound request.** Optimising single commands to skip the second model call made "open Spotify and play some music" open Spotify and stop. Found by reading the loop, not by a test, because no test had ever asked for two things.
+- **The code disagreed with the calibration it shipped with.** `gate.ACTIVE`, the feature set `calibrate.py` fits when not told otherwise, still said `avg_logprob` alone, with a comment explaining why duration had been rejected. `gate.json` and the sweep both said `avg_logprob, duration`. A plain rerun of the calibration would have quietly refitted on the wrong features. Found while splitting the package; a test now loads the shipped gate and checks the two agree.
+- **The first version of the filename-hiding regex would have said "a screenshotpng".** The timestamp pattern `[\d.]+` ate the dot before the extension. The test written for it caught it before it ran once.
 - **The calendar tool was a stub for its whole life.** `get_calendar_today` returned a hardcoded string from the first day, and the README's opening example was a calendar errand. It's been removed rather than faked. Six tools that work beat seven where one of them lies.
 
 ---
@@ -414,6 +481,7 @@ while it speaks cuts it off and starts listening.
 - The 30-second confirmation window and the confirmation word list are picked, not measured.
 - `trash_files` works by kind and folder only. "The ones from last week" isn't expressible, which is the cost of keeping every argument an enum.
 - Counting joiners is a heuristic. "Play rock and roll" costs one extra model call, and a request phrased with no joiner at all ("open Spotify, play something") is treated as one step if the model doesn't ask for both at once.
-- Replies that are new sentences wait on speech generation: queries land around 1.4 s and a deletion read-back around 2 s, against 875 ms for a single action. Streaming the speech would fix most of it.
-- Interrupting the agent mid-reply prints a CoreAudio `err=-50` warning from sounddevice. Harmless so far, not yet fixed.
+- The first sentence of a new reply still waits on Kokoro, about 300 to 550 ms. The deletion read-back has not been re-measured since speech became sentence-pipelined.
+- Small acknowledgements go to the model. "Great." was answered by calling `now_playing` again. Harmless with these tools, but it is the model guessing.
+- The first scan of Desktop took 2.7 s, likely macOS checking folder access. Not yet warmed at startup the way Finder is.
 - Everything is calibrated to one voice, one microphone and one ASR prompt.

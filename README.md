@@ -13,42 +13,43 @@ say "confirm". No cloud API, no network call, nothing leaves the machine.
 ![fully local](https://img.shields.io/badge/network-none-success)
 [![MIT](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 
-One live session on 4 December, trimmed to the turns. `TOTAL` is when the reply
-is ready; `tts` is the time to generate speech it hasn't said before, which is
-zero when the line is cached.
+One live session, trimmed to the turns. *Ready* is when the reply is decided and
+any action is done; *heard* adds speech synthesis before the first sound, which is
+zero when the opening sentence is cached.
 
 ```
-$ python conduit.py
+$ python -m conduit
+warm in 2608ms (finder handshake 111ms of it)
 gate on  · safe 0.65 · destructive 0.75 + spoken confirmation (leave-one-out, 57 clips, 11 misheard)
            needs confirming: trash_files
+hold RIGHT OPTION to talk, release to send. say 'quit' or Ctrl+C to stop.
 
-heard: open Spotify and play some music.
+heard: Open Spotify, play some music.
   tool open_app -> opened Spotify
   tool playback -> spotify play
-agent: Opened Spotify. Playing.  [multi]
-  asr 263ms | llm 961ms (2 calls) | tool 299ms | TOTAL 1525ms | tts 444ms
+agent: Opened Spotify. Playing.  [fast]
+  asr 191ms | llm 850ms (1 calls) | tool 223ms | ready 1267ms | heard 1267ms
 
 heard: Open Notes.
   tool open_app -> opened Notes
 agent: Opened Notes.  [fast]
-  asr 247ms | llm 425ms (1 calls) | tool 77ms | TOTAL 749ms | tts 0ms
+  asr 257ms | llm 537ms (1 calls) | tool 69ms | ready 863ms | heard 863ms
 
-heard: I'm not sure if it's a Mac or something.
-  [confidence 0.08 below 0.65] asking again instead of guessing
+heard: What's playing.
+  tool now_playing -> Let You Down by NF
+agent: Let You Down by NF.  [tool]
+  asr 258ms | llm 375ms (1 calls) | tool 151ms | ready 785ms | heard 1115ms
+
+heard: What files are in my...
+  [confidence 0.47 below 0.65] asking again instead of guessing
 agent: Sorry, I didn't catch that. Could you say it again?  [clarify]
-  asr 204ms | llm 0ms (0 calls) | tool 0ms | TOTAL 204ms | tts 0ms
-
-heard: Trash the screenshots in my downloads.
-  preview trash_files -> that will move 3 screenshots from Downloads to the Trash, starting with Screenshot 2026-12-04 at 11.00.00.png
-agent: That will move 3 screenshots from Downloads to the Trash, starting with Screenshot 2026-12-04 at 11.00.00.png. Say confirm.  [proposed]
-  asr 192ms | llm 581ms (1 calls) | tool 28ms | TOTAL 801ms | tts 3023ms
-  [interrupted]
-
-heard: Confirm.
-  tool trash_files -> moved 3 files to the Trash
-agent: Moved 3 files to the Trash.  [confirmed]
-  asr 274ms | llm 0ms (0 calls) | tool 200ms | TOTAL 474ms | tts 463ms
+  asr 183ms | llm 0ms (0 calls) | tool 0ms | ready 183ms | heard 183ms
 ```
+
+The last turn was a barge-in: the key went down while the agent was still
+talking, the reply stopped, and the half-sentence that followed was heard too
+poorly to act on. Deletions are read back and wait for a spoken "confirm";
+[that transcript is here](docs/ENGINEERING.md#confirming-what-cant-be-undone).
 
 ## What it does
 
@@ -74,8 +75,9 @@ that, and every claim below is measured:
 | Acting on a sentence it misheard | A confidence gate fitted on 65 labelled clips, 26 of them recorded to be hard, asks you to repeat instead of guessing | AUC 0.92, leave-one-out |
 | The same caution for opening an app as for deleting files | The threshold is priced by what the action costs: 0.65 for safe tools, 0.75 for destructive ones | good commands refused: 17% → 7% |
 | A model talking itself into a destructive action | Deletions are read back and run only on a spoken "confirm", matched without asking the model | confirming: no model call, ready in under 500 ms |
-| A small model claiming things it didn't do | Replies are built from what the tools returned, not from what the model says happened | 30 checks in `tests/test_loop.py` |
-| Benchmarks nobody else can rerun | Every eval clip is committed, decoding is pinned, two runs are byte-identical | 122 checks run in CI |
+| A small model claiming things it didn't do | Replies are built from what the tools returned, not from what the model says happened | `tests/test_agent.py`, against a scripted model |
+| Benchmarks nobody else can rerun | Every eval clip is committed, decoding is pinned, two runs are byte-identical | 123 tests, ruff and mypy in CI |
+| Waiting for a whole reply to be synthesised | Speech is cached and played a sentence at a time; the next sentence is made while this one plays, and filenames are shown but not read out | a query with a new answer: 1.1–1.2 s heard, was 1.4 s |
 
 ## How it works
 
@@ -96,7 +98,7 @@ flowchart TD
     I --> J{"next turn is 'confirm'?<br/>word match, no model"}
     J -- yes --> K["run it"]
     J -- "anything else" --> L(["cancelled"])
-    G --> S["Kokoro TTS<br/>cached to disk"]
+    G --> S["Kokoro, a sentence at a time<br/>cached; the next is made while this one plays"]
     K --> S
 ```
 
@@ -143,7 +145,7 @@ ollama pull qwen2.5:3b
 curl -LO https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/kokoro-v1.0.onnx
 curl -LO https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/voices-v1.0.bin
 
-python conduit.py
+python -m conduit
 ```
 
 Hold **right Option** to talk and release to send. The first run asks your
@@ -159,28 +161,37 @@ python tools/run_text.py "open Spotify and play some music"
 ## Tests and evals
 
 ```bash
-python tests/test_loop.py       # agent loop, scripted model: fast path, compound, no false claims
-python tests/test_approval.py   # every way a deletion can go wrong leaves the files alone
-python tests/test_gate.py       # the gate's maths
+pip install -r requirements-dev.txt
+pytest                          # 123 tests: agent loop, approval, gate maths, audio, speech
+ruff check . && mypy            # lint and types, as CI runs them
 
 python evals/eval_tools.py      # tool choice + compound requests, against the real model
 python evals/asr_eval.py        # Whisper sizes and prompts on the 65 committed clips
 python evals/calibrate.py --dry # refit the gate and print the full report
 ```
 
-The tests need nothing but numpy, which is why they run in CI. The evals need
-the Mac and the models.
+The tests need nothing but numpy: the agent takes its model, tools, gate and
+clock as arguments, and the audio classes take their streams, so every decision
+runs on a Linux CI runner with no microphone and no model. The evals need the
+Mac and the models.
 
 ## Layout
 
 ```
-conduit.py        the agent: mic → Whisper → gate → model → tools → speech
-gate.py           confidence gate: hard rules, calibrated model, risk tiers
+conduit/
+  __main__.py     the only place hardware is touched: mic, speaker, models, hotkey
+  agent.py        one transcript in, one Reply out: the tool loop and confirmations
+  gate.py         confidence gate: hard rules, calibrated model, risk tiers
+  tools.py        the six tools, their schemas, and which are safe
+  speech.py       Whisper (Ears) and Kokoro (Voice), sentence-level cache and pipelining
+  audio.py        mic and speaker streams, opened once and never stopped
+  text.py         what to print vs what to say
+  config.py       models, paths, constants
 gate.json         the shipped calibration, written by evals/calibrate.py
 labels.csv        what was actually said in each eval clip
 evalset/          65 labelled clips, committed so every number reruns
 evals/            eval_tools, asr_eval, calibrate, collect, label, and two diagnostics
-tests/            the three suites CI runs
+tests/            pytest suites, with a scripted model and fake audio streams
 tools/            run_text (typed input), stats (latency from turns.jsonl)
 docs/             ENGINEERING.md, the full write-up
 ```
