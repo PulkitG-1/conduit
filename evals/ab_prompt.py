@@ -10,23 +10,22 @@ Run:  python evals/ab_prompt.py
 import os
 import sys
 
-# Run from anywhere: resolve the repo root, make conduit/gate importable, and
+# Run from anywhere: resolve the repo root, make the conduit package importable, and
 # work from the root so labels.csv, evalset/, gate.json and recordings/ resolve.
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 os.chdir(ROOT)
 import csv
 import os
-import re
 import statistics
 
+import calibrate as C
+import mlx_whisper
 import numpy as np
 import soundfile as sf
-import mlx_whisper
 
-import gate
-import calibrate as C
-from conduit import ASR_MODEL
+from conduit import gate
+from conduit.config import ASR_MODEL
 
 BEFORE = ("Voice commands for a Mac: open Spotify, play the music, pause, next song, "
           "what's playing, what's on my calendar, what's in my clipboard, "
@@ -35,7 +34,8 @@ AFTER = ("Voice commands for a Mac: open Spotify, open Notes, play the music, "
          "pause, next song, what's playing, what's on my calendar, "
          "what's in my clipboard, what files are in my downloads, open Chrome.")
 
-rows = [r for r in csv.DictReader(open("labels.csv")) if os.path.exists(r["file"])]
+with open("labels.csv") as f:
+    rows = [r for r in csv.DictReader(f) if os.path.exists(r["file"])]
 
 
 def run(prompt):

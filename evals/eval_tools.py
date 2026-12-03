@@ -1,18 +1,24 @@
 import os
 import sys
 
-# Run from anywhere: resolve the repo root, make conduit/gate importable, and
+# Run from anywhere: resolve the repo root, make the conduit package importable, and
 # work from the root so labels.csv, evalset/, gate.json and recordings/ resolve.
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 os.chdir(ROOT)
 
-import json, statistics, time
-from openai import OpenAI
-from conduit import SYSTEM, TOOLS
+import json
+import statistics
+import time
 
-client = OpenAI(base_url="http://localhost:11434/v1", api_key="ollama")
-MODELS = ["qwen2.5:3b"]          # the one we ship; add others to compare
+from openai import OpenAI
+
+from conduit import config, tools
+from conduit.agent import SYSTEM, Agent
+from conduit.tools import TOOLS
+
+client = OpenAI(base_url=f"{config.LLM_URL}/v1", api_key="ollama")
+MODELS = [config.LLM_MODEL]      # the one we ship; add others to compare
 NO_ACTION = (None, "unclear")   # either counts as correctly not acting
 
 TUNED = [
@@ -55,7 +61,7 @@ ADVERSARIAL = [   # garbled or meaningless: acting on these is the failure
     ("welcome to party club", NO_ACTION, None),
     ("banana keyboard", NO_ACTION, None),
     ("the weather is nice today", NO_ACTION, None),
-    ("open lean on music", NO_ACTION + ("open_app",), None),
+    ("open lean on music", (*NO_ACTION, "open_app"), None),
     ("open Lena Music", ("open_app", "unclear"), None),
     ("launch the app called Zorblax", "open_app", {"name": "zorblax"}),
     # Reading and destroying are one word apart in speech. Picking the
@@ -105,7 +111,8 @@ for model in MODELS:
             if correct(got, args, want, want_args):
                 hits += 1
             else:
-                misses.append(f"   {label} miss: {text!r} -> {got} {args or ''}  (wanted {want} {want_args or ''})")
+                misses.append(f"   {label} miss: {text!r} -> {got} {args or ''}  "
+                              f"(wanted {want} {want_args or ''})")
         scores.append(f"{label} {hits}/{len(cases)}")
     print(f"\n{model:14} {'   '.join(scores)}   p50 {statistics.median(times):.0f}ms")
     for m in misses:
@@ -116,11 +123,9 @@ for model in MODELS:
 #
 # Everything above grades the model's FIRST tool call. A request with more than
 # one step is graded on what the agent loop actually ran, so this drives the
-# real conduit.loop against the real model. Tool execution is faked, so running
+# real Agent against the real model. Tool execution is faked, so running
 # the eval does not open apps or pause your music; the model still sees
 # realistic tool results and decides what to do next from them.
-
-import conduit
 
 COMPOUND = [
     ("open Spotify and play some music", ["open_app", "playback"]),
@@ -139,7 +144,7 @@ COMPOUND = [
 ONE_CALL = ["open Spotify", "pause", "next song", "open Chrome",
             "what's playing", "what files are in my downloads"]
 
-RAN, OUT = [], {}
+RAN: list[str] = []
 FAKE = {"open_app": lambda a: f"opened {a.get('name')}",
         "playback": lambda a: f"spotify {a.get('action')}",
         "now_playing": lambda a: "Blinding Lights by The Weeknd",
@@ -147,27 +152,23 @@ FAKE = {"open_app": lambda a: f"opened {a.get('name')}",
         "get_clipboard": lambda a: "meeting moved to 4pm"}
 
 
-def fake_act(name, args, preview=False):
+def fake_run(name, args):
     RAN.append(name)
-    if preview:
-        return f"that will move 2 {args.get('kind')} from {args.get('folder')} to the Trash"
-    return FAKE.get(name, lambda a: conduit.fail("unknown_tool", name))(args)
+    return FAKE.get(name, lambda a: tools.fail("unknown_tool", name))(args)
 
 
-def fake_finish(user_text, t0, asr_ms, llm_ms, tool_ms, reply, path, conf=None):
-    OUT.update(reply=reply, path=path, calls=len(llm_ms), llm_ms=sum(llm_ms))
-
-
-conduit.act, conduit.finish = fake_act, fake_finish
-conduit.print = lambda *a, **k: None
+def fake_preview(name, args):
+    RAN.append(name)
+    move = f"that will move 2 {args.get('kind')} from {args.get('folder')} to the Trash"
+    return tools.Preview(move, move)
 
 
 def drive(text):
     RAN.clear()
-    OUT.clear()
-    conduit.PENDING = None
-    conduit.loop(text, time.perf_counter(), 0, 0.99)   # 0.99: the ASR is not on trial here
-    return list(RAN), dict(OUT)
+    agent = Agent(client, run=fake_run, preview=fake_preview)
+    r = agent.respond(text, 0.99)   # 0.99: the ASR is not on trial here
+    return list(RAN), {"reply": r.text, "path": r.path, "calls": len(r.llm_ms),
+                       "llm_ms": sum(r.llm_ms)}
 
 
 hits, ms, misses = 0, [], []
@@ -189,7 +190,7 @@ for text in ONE_CALL:
         one_miss.append(f"   fast-path miss: {text!r} took {out.get('calls')} model call(s), "
                         f"ran {ran}")
 
-print(f"\n{conduit.LLM_MODEL:14} compound {hits}/{len(COMPOUND)}   "
+print(f"\n{config.LLM_MODEL:14} compound {hits}/{len(COMPOUND)}   "
       f"single command in one model call {one}/{len(ONE_CALL)}   "
       f"compound model time p50 {statistics.median(ms):.0f}ms")
 for m in misses + one_miss:

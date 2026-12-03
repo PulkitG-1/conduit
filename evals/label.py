@@ -9,13 +9,20 @@ adversarial clips to a script instead of harvesting real ones.
 import os
 import sys
 
-# Run from anywhere: resolve the repo root, make conduit/gate importable, and
+# Run from anywhere: resolve the repo root, make the conduit package importable, and
 # work from the root so labels.csv, evalset/, gate.json and recordings/ resolve.
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 os.chdir(ROOT)
-import csv, glob, os, shutil, subprocess, mlx_whisper
-from conduit import ASR_MODEL, ASR_PROMPT
+import csv
+import glob
+import os
+import shutil
+import subprocess
+
+import mlx_whisper
+
+from conduit.config import ASR_MODEL, ASR_PROMPT
 
 LABELS = "labels.csv"
 OUT = "evalset"
@@ -43,7 +50,8 @@ with open(LABELS, "a", newline="") as f:
                                        initial_prompt=ASR_PROMPT, temperature=0.0)["text"].strip()
         while True:
             subprocess.run(["afplay", path])
-            ans = input(f"{os.path.basename(path)}  whisper heard: {heard!r}\n  you said > ").strip()
+            prompt = f"{os.path.basename(path)}  whisper heard: {heard!r}\n  you said > "
+            ans = input(prompt).strip()
             if ans != "r":
                 break
         if ans == "q":

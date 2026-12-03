@@ -28,7 +28,7 @@ Controls per clip:  Enter to start, Enter to stop, then
 import os
 import sys
 
-# Run from anywhere: resolve the repo root, make conduit/gate importable, and
+# Run from anywhere: resolve the repo root, make the conduit package importable, and
 # work from the root so labels.csv, evalset/, gate.json and recordings/ resolve.
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
