@@ -15,6 +15,7 @@ MLX, qwen2.5:3b at temperature 0 through Ollama, Kokoro 82M on ONNX.
 - [Confirming what can't be undone](#confirming-what-cant-be-undone)
 - [More than one thing per sentence](#more-than-one-thing-per-sentence)
 - [Speech output](#speech-output)
+- [Answering from your own notes](#answering-from-your-own-notes)
 - [How the code is organised](#how-the-code-is-organised)
 - [Things I got wrong](#things-i-got-wrong)
 - [Known issues](#known-issues)
@@ -422,6 +423,135 @@ nothing, so a reply can't be cancelled before it has started.
 
 ---
 
+## Answering from your own notes
+
+Ask "why did I stop using the qwen3 model?" and Conduit answers from the
+markdown in `docs/`, cites the passage, and says "I couldn't find that in your
+documents" when they don't say. Everything runs locally: `nomic-embed-text`
+through Ollama for embeddings, a numpy dot product for search, the same 3b
+model for the answer.
+
+All numbers below are from `evals/rag_eval.py`: 34 answerable questions and 12
+unanswerable ones about a frozen copy of this document (57 passages), plus the
+command sets from `evals/eval_tools.py`. I wrote the questions after reading
+the document, then reworded them to share fewer words with it, which is what
+a real user does without trying. They are still one person's phrasings.
+
+### A seventh tool made everything worse
+
+The obvious design was a `search_docs` tool next to the other six. Measured end
+to end, the model called it for **3 of 34** questions. Asked "why did you stop
+using the qwen3 model?", it called `now_playing` and answered "Blinding Lights
+by The Weeknd." The questions never say "my notes", and a 3b model can't route
+to a corpus it knows nothing about.
+
+Worse, the extra tool cost the tools that were already there:
+
+| | before | with `search_docs` |
+|---|---|---|
+| tuned | 17/18 | 16/18 |
+| held-out | 14/15 | 13/15 |
+| compound | 7/8 | 6/8 |
+
+"Anything new in my documents" went to the docs instead of the folder. A tool's
+description is part of the prompt for every other request, which is the lesson
+from [choosing the model](#choosing-the-model) again.
+
+### Routing by margin, before the model
+
+So the documents aren't a tool. A router in front of the model decides, in one
+8 ms embedding, whether a request is a question for the documents or a command
+for the tools.
+
+Similarity to the documents alone can't tell them apart, and the reason is
+specific to this corpus: the write-up is *about* the commands. "Open Spotify
+and play some music" scores 0.709 against these notes, higher than the median
+real question (0.695). What separates them is the **margin**: similarity to the
+documents minus similarity to the 18 tuned command phrasings. Every question
+scores at least +0.045, and no held-out command scores above +0.012.
+
+| | leave-one-out |
+|---|---|
+| doc questions sent to the tools | 1/39 |
+| held-out commands sent to the documents | 0/26 |
+| margin AUC, held-out commands vs questions | 1.000 |
+
+The command examples are the tuned set only, so the 26 held-out commands were
+never seen by the router. Two tuned phrasings ("pause", "trash the screenshots
+in my downloads") cross the line when scored without themselves; live, they are
+examples, so they can't. "Who is the CEO of Ollama?" and "what's the capital of
+Japan?" stay with the model; "does Conduit run on Windows?" goes to the
+documents and is refused there.
+
+Taking `search_docs` out of the tool list put tool choice back exactly where it
+was: 17/18, 14/15, 5/9, compound 7/8.
+
+### Dense beat hybrid
+
+I expected BM25 plus embeddings, fused by reciprocal rank, to beat either
+alone. On these questions it didn't:
+
+| | recall@1 | recall@3 | recall@5 | MRR@10 |
+|---|---|---|---|---|
+| BM25 | 32% | 59% | 65% | 0.473 |
+| dense | **62%** | **82%** | **85%** | **0.716** |
+| hybrid (RRF) | 44% | 71% | 79% | 0.605 |
+
+Questions worded the way a person asks rarely share words with the text, so
+BM25 mostly contributed confident wrong passages, and rank fusion gave them
+half the vote. Paired, dense finds 6 at recall@3 that hybrid misses and hybrid
+finds 2 that dense misses. That is not significant at 34 questions, but dense
+wins every column, so it ships. BM25 and hybrid stay in the eval, because a
+corpus of identifiers and error codes would likely reverse this.
+
+### Knowing when the documents don't say
+
+The same idea as the speech gate: if the best passage isn't close enough, don't
+let the model fill the gap. On best-passage similarity, answerable questions
+separate from unanswerable ones at **AUC 0.956** (hybrid's top hit gave 0.902).
+The threshold is the highest that refuses at most 5% of real questions,
+because refusing a real question costs most and two more layers sit behind it.
+Leave-one-out it refuses 2/34 answerable and lets 5/12 unanswerable through to
+the model.
+
+Those two layers: the model is told to reply `NOT_IN_DOCS` when the passages
+don't answer, and **an answer must cite a passage it was given**, or it isn't
+said. An uncited answer may be the model's general knowledge presented as your
+notes. Citations are stripped before speaking.
+
+### End to end
+
+The real router and the real model, with tools faked:
+
+| | |
+|---|---|
+| answerable: correct and cited | **23/34** (95% CI 51–81%) |
+| unanswerable: a cited answer given | **0/12** |
+| commands taken away from the tools | **0/26** |
+
+Every miss, read by hand:
+
+- **4 never had the passage.** These are four of the six questions dense search
+  misses at recall@3. Two came back `NOT_IN_DOCS`, which is the right failure.
+  Two were answered from the wrong passage, with a citation.
+- **5 had the passage and still missed.** The model abstained on three, one of
+  them "why did you stop using the qwen3 model?", whose answer sits in a table
+  row. The gate refused one, its 5% budget spent. One read the right section and
+  gave the fix instead of the cause.
+- **2 are right and the grader said no.** "How did it do on words that sound
+  like other words?" was answered "misheard 6 out of 6", which is the expected
+  0 correct said the other way. "Which multi-step request was only half
+  completed?" has two correct answers in the document, and the model gave the
+  other one.
+
+The score stays 23/34: the answer strings weren't changed after reading the
+answers. The failure that matters is the cited-but-wrong answer, because it
+looks exactly like a right one. Retrieval misses are the main source: three of
+the 11 misses read as confident and cited, and two of those three came from a
+passage that didn't contain the answer.
+
+---
+
 ## How the code is organised
 
 ```
@@ -432,6 +562,7 @@ conduit/tools.py      schemas, risk tiers, run(), preview()
 conduit/speech.py     Ears (Whisper), Voice (Kokoro + cache + pipelining), SayVoice fallback
 conduit/audio.py      Recorder and Player: streams opened once, never stopped
 conduit/text.py       sentence(), for_ear(), split_sentences()
+conduit/retrieval.py  chunking, BM25, embeddings, routing, abstention, citation check
 ```
 
 Importing any module loads no audio library and no model; CI checks the package
@@ -469,6 +600,8 @@ fails the suite.
 - **The fast path silently dropped the second half of every compound request.** Optimising single commands to skip the second model call made "open Spotify and play some music" open Spotify and stop. Found by reading the loop, not by a test, because no test had ever asked for two things.
 - **The code disagreed with the calibration it shipped with.** `gate.ACTIVE`, the feature set `calibrate.py` fits when not told otherwise, still said `avg_logprob` alone, with a comment explaining why duration had been rejected. `gate.json` and the sweep both said `avg_logprob, duration`. A plain rerun of the calibration would have quietly refitted on the wrong features. Found while splitting the package; a test now loads the shipped gate and checks the two agree.
 - **The first version of the filename-hiding regex would have said "a screenshotpng".** The timestamp pattern `[\d.]+` ate the dot before the extension. The test written for it caught it before it ran once.
+- **I added document search as a seventh tool before measuring whether the model would call it.** It called it 3 times in 34, and the extra tool cost a case in three other evals. It is a router in front of the model now.
+- **I assumed hybrid search would win because it usually does.** Dense alone beat it in every column on paraphrased questions.
 - **The calendar tool was a stub for its whole life.** `get_calendar_today` returned a hardcoded string from the first day, and the README's opening example was a calendar errand. It's been removed rather than faked. Six tools that work beat seven where one of them lies.
 
 ---
@@ -485,3 +618,6 @@ fails the suite.
 - Small acknowledgements go to the model. "Great." was answered by calling `now_playing` again. Harmless with these tools, but it is the model guessing.
 - The first scan of Desktop took 2.7 s, likely macOS checking folder access. Not yet warmed at startup the way Finder is.
 - Everything is calibrated to one voice, one microphone and one ASR prompt.
+- Document questions are routed whole. "Open Notes and tell me how fast a command is" goes to one side or the other, not both.
+- The document eval is one corpus and one author's questions. The thresholds were fitted on it and the live index will drift from it as `docs/` grows.
+- The time to answer a document question isn't published yet. The only run so far was on battery saver, where tool choice was also three times slower than normal.

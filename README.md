@@ -5,7 +5,9 @@
 Hold a key and say what you want. A single command is done and spoken back in
 under a second. When it isn't sure it heard you, it asks again instead of
 guessing. When the action can't be undone, it reads it back and waits for you to
-say "confirm". No cloud API, no network call, nothing leaves the machine.
+say "confirm". Ask it about your own notes and it answers from them, citing the
+passage, or says they don't cover it. No cloud API, no network call, nothing
+leaves the machine.
 
 [![tests](https://github.com/PulkitG-1/conduit/actions/workflows/tests.yml/badge.svg)](https://github.com/PulkitG-1/conduit/actions/workflows/tests.yml)
 ![macOS on Apple Silicon](https://img.shields.io/badge/macOS-Apple%20Silicon-black)
@@ -60,8 +62,10 @@ poorly to act on. Deletions are read back and wait for a spoken "confirm";
 - **Under a second for a single command.** 875 ms median from releasing the key
   to hearing the reply, across 30 logged commands. A two-step request takes
   about 1.5 s.
+- **Answers from your own notes.** Questions about the markdown in `docs/` are
+  answered from it with a citation, or refused when it doesn't say.
 - **Fully local.** Whisper on MLX for speech, qwen2.5:3b through Ollama for
-  decisions, Kokoro for the voice. One M5 MacBook Air.
+  decisions, Kokoro for the voice, nomic-embed-text for search. One M5 MacBook Air.
 
 ## Why it's built this way
 
@@ -76,7 +80,8 @@ that, and every claim below is measured:
 | The same caution for opening an app as for deleting files | The threshold is priced by what the action costs: 0.65 for safe tools, 0.75 for destructive ones | good commands refused: 17% → 7% |
 | A model talking itself into a destructive action | Deletions are read back and run only on a spoken "confirm", matched without asking the model | confirming: no model call, ready in under 500 ms |
 | A small model claiming things it didn't do | Replies are built from what the tools returned, not from what the model says happened | `tests/test_agent.py`, against a scripted model |
-| Benchmarks nobody else can rerun | Every eval clip is committed, decoding is pinned, two runs are byte-identical | 123 tests, ruff and mypy in CI |
+| Answering about your notes from the model's own knowledge | A router sends document questions to search instead of the tools; an answer must cite a passage it was given | 0 of 12 unanswerable questions answered; 0 of 26 commands misrouted |
+| Benchmarks nobody else can rerun | Every eval clip is committed, decoding is pinned, two runs are byte-identical | 178 tests, ruff and mypy in CI |
 | Waiting for a whole reply to be synthesised | Speech is cached and played a sentence at a time; the next sentence is made while this one plays, and filenames are shown but not read out | a query with a new answer: 1.1–1.2 s heard, was 1.4 s |
 
 ## How it works
@@ -88,7 +93,10 @@ flowchart TD
     C -- "not speech" --> X(["dropped, no reply"])
     C --> D{"confidence ≥ 0.65?"}
     D -- no --> R(["Sorry, I didn't catch that"])
-    D -- yes --> E["qwen2.5:3b picks a tool<br/>arguments validated in code"]
+    D -- yes --> Q{"closer to your notes than<br/>to any known command?"}
+    Q -- "a question for the notes" --> N["search the notes<br/>answer only from passages, cited"]
+    N --> S
+    Q -- "a command" --> E["qwen2.5:3b picks a tool<br/>arguments validated in code"]
     E --> F{"what does it cost<br/>if this is wrong?"}
     F -- "safe: open, play, list, read" --> G["run it<br/>reply built from the tool's own output"]
     G -- "another step in the sentence" --> E
@@ -123,6 +131,9 @@ Three things in that picture are deliberate and tested:
 | **Tool choice** | 17/18 tuned, 14/15 held-out, 5/9 adversarial | `evals/eval_tools.py` |
 | **Compound requests** | 7/8 ran every step | real loop against the real model |
 | **Single commands** | 6/6 in one model call | same eval, regression check |
+| **Questions about your notes** | 23/34 correct and cited, 0/12 unanswerable answered | `evals/rag_eval.py`, real model |
+| **Routing notes vs commands** | 1/39 questions and 0/26 held-out commands misrouted | leave-one-out |
+| **Search, recall@3** | dense 82%, hybrid 71%, BM25 59% | 34 reworded questions, 57 passages |
 | **Speech recognition** | 46/65 exact at 113 ms | whisper-small + prompt beat large-v3-turbo (42/65, 398 ms) |
 | **Confidence gate** | AUC 0.921 | leave-one-out over 57 clips |
 | **Acts on a mishearing** (destructive tier) | 1 of 11 | 95% CI 2–38% |
@@ -140,6 +151,7 @@ git clone https://github.com/PulkitG-1/conduit && cd conduit
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 ollama pull qwen2.5:3b
+ollama pull nomic-embed-text   # for questions about your notes
 
 # the voice (optional; without these it falls back to macOS `say`)
 curl -LO https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/kokoro-v1.0.onnx
@@ -158,16 +170,22 @@ to control Finder, which is how files get moved to the Trash.
 python tools/run_text.py "open Spotify and play some music"
 ```
 
+Questions are answered from the markdown and text files in `docs/`. Point
+`CONDUIT_DOCS` at another folder to search your own notes. The routing and
+refusal thresholds in `docs_gate.json` were fitted on this repo's notes; refit
+them for a very different corpus with `python evals/rag_eval.py --write`.
+
 ## Tests and evals
 
 ```bash
 pip install -r requirements-dev.txt
-pytest                          # 123 tests: agent loop, approval, gate maths, audio, speech
+pytest                          # 178 tests: agent loop, approval, gate maths, audio, speech, search
 ruff check . && mypy            # lint and types, as CI runs them
 
 python evals/eval_tools.py      # tool choice + compound requests, against the real model
 python evals/asr_eval.py        # Whisper sizes and prompts on the 65 committed clips
 python evals/calibrate.py --dry # refit the gate and print the full report
+python evals/rag_eval.py        # search, routing and refusal on 46 questions; --answer for end to end
 ```
 
 The tests need nothing but numpy: the agent takes its model, tools, gate and
@@ -186,11 +204,13 @@ conduit/
   speech.py       Whisper (Ears) and Kokoro (Voice), sentence-level cache and pipelining
   audio.py        mic and speaker streams, opened once and never stopped
   text.py         what to print vs what to say
+  retrieval.py    questions about your notes: routing, search, refusal, citation check
   config.py       models, paths, constants
 gate.json         the shipped calibration, written by evals/calibrate.py
+docs_gate.json    routing and refusal thresholds, written by evals/rag_eval.py
 labels.csv        what was actually said in each eval clip
-evalset/          65 labelled clips, committed so every number reruns
-evals/            eval_tools, asr_eval, calibrate, collect, label, and two diagnostics
+evalset/          65 labelled clips, 46 questions and the frozen notes they ask about
+evals/            eval_tools, rag_eval, asr_eval, calibrate, collect, label, two diagnostics
 tests/            pytest suites, with a scripted model and fake audio streams
 tools/            run_text (typed input), stats (latency from turns.jsonl)
 docs/             ENGINEERING.md, the full write-up
