@@ -21,7 +21,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
-from conduit import config, tools
+from conduit import config, retrieval, tools
 from conduit.agent import DIDNT_CATCH, PRESET_LINES, Agent, Reply
 from conduit.audio import Recorder
 from conduit.gate import Gate
@@ -157,7 +157,8 @@ def main() -> None:
     ears = Ears()
     voice = load_voice()
     warm_up(llm, ears, voice)
-    session = Session(Agent(llm, gate), ears, voice, gate)
+    docs, docs_line = retrieval.open_index()
+    session = Session(Agent(llm, gate, docs=docs), ears, voice, gate)
     mic = Recorder(is_speaking=lambda: voice.speaking)
     takes: queue.Queue[tuple[np.ndarray, float]] = queue.Queue()
     busy = threading.Event()
@@ -181,6 +182,7 @@ def main() -> None:
     if gate.calibrated:
         risky = sorted(n for n in tools.SCHEMAS if tools.risk_of(n) == "destructive")
         print(f"           needs confirming: {', '.join(risky) or 'nothing'}")
+    print(docs_line)
     print("hold RIGHT OPTION to talk, release to send. say 'quit' or Ctrl+C to stop.")
 
     listener = keyboard.Listener(on_press=on_press, on_release=on_release)

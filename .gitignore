@@ -24,3 +24,4 @@ recordings/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+embed_cache.json

@@ -1,0 +1,46 @@
+{"q": "How long does a simple command take before I hear the reply?", "sections": ["Latency"], "answer": ["875"]}
+{"q": "How slow was the very first version?", "sections": ["What moved the numbers"], "answer": ["10,432", "10.4"]}
+{"q": "Why did you stop using the qwen3 model?", "sections": ["What moved the numbers"], "answer": ["reasoning"]}
+{"q": "Why wasn't the smallest model picked even though it was fastest?", "sections": ["Choosing the model"], "answer": ["overfit"]}
+{"q": "How many unseen tool choices does the 3b model get right?", "sections": ["Choosing the model"], "answer": ["14/15", "14 of 15", "14 out of 15"]}
+{"q": "Which speech recognition setup won the comparison?", "sections": ["Speech recognition"], "answer": ["small"]}
+{"q": "Why is the word error rate of the large turbo model over four hundred percent?", "sections": ["Speech recognition"], "answer": ["repetition", "loop"]}
+{"q": "Why is the decoder fixed at temperature zero?", "sections": ["Speech recognition", "Things I got wrong"], "answer": ["differently", "identical", "reproducible"]}
+{"q": "What kinds of input does the rule layer throw away before scoring?", "sections": ["Knowing when it didn't hear you"], "answer": ["silence", "repetition", "characters per second", "Thank you"]}
+{"q": "Which two signals does the confidence model use?", "sections": ["Knowing when it didn't hear you", "Results"], "answer": ["duration"]}
+{"q": "How many of the test recordings were made deliberately difficult?", "sections": ["The eval set"], "answer": ["26"]}
+{"q": "How did the system do on words that sound like other words?", "sections": ["The eval set", "Known issues"], "answer": ["0", "none", "zero"]}
+{"q": "How well does the confidence score separate right and wrong transcripts?", "sections": ["Results"], "answer": ["0.921", "0.92"]}
+{"q": "Why is every reported number computed by leaving one clip out?", "sections": ["Results"], "answer": ["noisy", "small"]}
+{"q": "What does the calibration script refuse to do?", "sections": ["Results"], "answer": ["8", "eight", "fitted on", "budget"]}
+{"q": "Which combination of signals did the sweep end up choosing?", "sections": ["The feature set is a measurement"], "answer": ["duration"]}
+{"q": "Why did a better transcription prompt make the confidence gate worse?", "sections": ["Improving the ASR made the gate worse"], "answer": ["threshold", "easy"]}
+{"q": "What confidence is needed for a safe action versus a destructive one?", "sections": ["Pricing caution by what the action costs"], "answer": ["0.65"]}
+{"q": "How much did pricing caution by risk reduce refusals of good commands?", "sections": ["Pricing caution by what the action costs"], "answer": ["7%", "7 percent"]}
+{"q": "Is the language model involved when I confirm a deletion?", "sections": ["Confirming what can't be undone"], "answer": ["no", "never", "not"]}
+{"q": "Why aren't file names spoken out loud during a read-back?", "sections": ["Confirming what can't be undone", "Speech output"], "answer": ["second", "checked"]}
+{"q": "Does saying yes or ok count as a confirmation?", "sections": ["Confirming what can't be undone"], "answer": ["no", "not"]}
+{"q": "What saved the day when the word screenshots was misheard as Screenscorter?", "sections": ["Defense in depth, demonstrated by accident"], "answer": ["enum", "read-back", "read back"]}
+{"q": "What confidence did the misheard trash command get in December?", "sections": ["Defense in depth, demonstrated by accident"], "answer": ["0.994"]}
+{"q": "How does the agent know a sentence asks for two things?", "sections": ["More than one thing per sentence"], "answer": ["joiner", "and", "then"]}
+{"q": "Which multi-step request did the agent only half complete?", "sections": ["More than one thing per sentence"], "answer": ["skip"]}
+{"q": "How long does the voice take to synthesise a short sentence?", "sections": ["Speech output", "Latency"], "answer": ["240", "550", "615"]}
+{"q": "What was causing the audio error every time I interrupted?", "sections": ["Speech output"], "answer": ["stop", "-50"]}
+{"q": "Which part of the code is allowed to touch hardware?", "sections": ["How the code is organised"], "answer": ["__main__", "main"]}
+{"q": "What happened to the calendar feature?", "sections": ["Things I got wrong"], "answer": ["removed", "stub", "hardcoded"]}
+{"q": "What turned out to be behind the nine second Finder call?", "sections": ["Things I got wrong"], "answer": ["permission"]}
+{"q": "Why did good commands get refused right after an interruption?", "sections": ["Things I got wrong"], "answer": ["pre-roll", "own voice"]}
+{"q": "What machine were all these numbers measured on?", "sections": ["Engineering notes"], "answer": ["M5", "MacBook"]}
+{"q": "Which acknowledgement accidentally triggered a tool call?", "sections": ["Known issues"], "answer": ["Great"]}
+{"q": "Which vector database does Conduit use?", "unanswerable": true}
+{"q": "How much does the OpenAI API cost per month for this?", "unanswerable": true}
+{"q": "What was the p99 latency of the Kafka consumers at Nielsen?", "unanswerable": true}
+{"q": "How many people have downloaded Conduit?", "unanswerable": true}
+{"q": "Does Conduit run on Windows?", "unanswerable": true}
+{"q": "How much battery does it drain per hour?", "unanswerable": true}
+{"q": "Who is the CEO of Ollama?", "unanswerable": true}
+{"q": "What is the capital of Japan?", "unanswerable": true}
+{"q": "How do I reset my Spotify password?", "unanswerable": true}
+{"q": "How much GPU memory does the 7b model need?", "unanswerable": true}
+{"q": "Which languages other than English does the speech recognition support?", "unanswerable": true}
+{"q": "Can Conduit send emails for me?", "unanswerable": true}

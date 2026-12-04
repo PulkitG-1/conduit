@@ -23,7 +23,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from conduit import config, tools
+from conduit import config, retrieval, tools
 from conduit.gate import Gate
 from conduit.text import for_ear, sentence
 
@@ -135,6 +135,7 @@ class Agent:
         preview: Callable[[str, tools.Args], tools.Preview | str] = tools.preview,
         clock: Callable[[], float] = time.monotonic,
         model: str = config.LLM_MODEL,
+        docs: retrieval.Docs | None = None,
     ) -> None:
         self.llm = llm
         self.gate = gate or Gate()
@@ -142,6 +143,7 @@ class Agent:
         self.preview = preview
         self.clock = clock
         self.model = model
+        self.docs = docs
         self.pending: Proposal | None = None
 
     def respond(self, text: str, conf: float | None = None) -> Reply:
@@ -160,7 +162,36 @@ class Agent:
             # A confirmation with nothing to confirm. Given to the model, "Confirm."
             # was read as a request and ran whatever tool seemed closest.
             return Reply(NOTHING_PENDING, "nothing_pending")
+        if self.docs is not None:
+            t = time.perf_counter()
+            found = self.docs.lookup(text)
+            ms = (time.perf_counter() - t) * 1000
+            if found is not None:
+                return self._from_docs(text, found, ms)
         return self._handle(text, conf)
+
+    # ------------------------------------------------------------ documents
+
+    def _from_docs(self, text: str, found: retrieval.Found, lookup_ms: float) -> Reply:
+        """Answer a question about the user's documents, or say they don't cover it.
+
+        Not a tool. Offered as a seventh tool, a 3b model called it for 3 of 34
+        questions and chose worse among the other six, so the router in front of
+        the model decides and the model only ever sees the passages.
+        """
+        if not found.answerable:
+            return Reply(retrieval.NOT_FOUND, "docs_abstain", [], [lookup_ms])
+        t = time.perf_counter()
+        r = self.llm.chat.completions.create(model=self.model, messages=retrieval.prompt(
+            text, found.hits), max_tokens=150, temperature=config.TEMP)
+        llm_ms = [(time.perf_counter() - t) * 1000]
+        content = (r.choices[0].message.content or "").strip()
+        log.info("docs answer %r", content)
+        # An answer has to cite a passage it was given. An uncited one may be the
+        # model's own knowledge dressed up as the user's notes, so it is not said.
+        if retrieval.grounded(content, len(found.hits)):
+            return Reply(content, "docs", llm_ms, [lookup_ms])
+        return Reply(retrieval.NOT_FOUND, "docs_abstain", llm_ms, [lookup_ms])
 
     # ------------------------------------------------------------ confirmation
 

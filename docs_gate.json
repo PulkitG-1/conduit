@@ -1,0 +1,19 @@
+{
+  "route": 0.0447,
+  "answer": 0.6428,
+  "embed_model": "nomic-embed-text",
+  "retrieval": "dense",
+  "route_rule": "fewest misroutes, middle of the tied range",
+  "answer_rule": "highest threshold refusing <= 5% of answerable",
+  "routing": {
+    "auc": 0.9959,
+    "loo_docs_to_tools": "1/39",
+    "loo_heldout_commands_to_docs": "0/26"
+  },
+  "abstention": {
+    "auc": 0.9559,
+    "loo_false_refuse": "2/34",
+    "loo_false_accept": "5/12"
+  },
+  "fitted": "2026-12-04 17:45"
+}

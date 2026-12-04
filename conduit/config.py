@@ -3,6 +3,7 @@
 Nothing here opens a device or a connection, so anything may import it.
 """
 
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -36,3 +37,10 @@ RECORDINGS = ROOT / "recordings"  # every turn's audio, for labelling later
 TTS_CACHE = ROOT / "tts_cache"  # one wav per sentence ever spoken
 TURNS = ROOT / "turns.jsonl"  # one line of timings per turn
 GATE_FILE = ROOT / "gate.json"  # the calibration, written by evals/calibrate.py
+
+# Answering from documents
+
+DOCS_DIR = Path(os.environ.get("CONDUIT_DOCS", ROOT / "docs"))  # what search_docs searches
+EMBED_MODEL = "nomic-embed-text"  # local, via Ollama: `ollama pull nomic-embed-text`
+EMBED_CACHE = ROOT / "embed_cache.json"  # document vectors by content hash
+DOCS_GATE_FILE = ROOT / "docs_gate.json"  # abstention threshold, written by evals/rag_eval.py

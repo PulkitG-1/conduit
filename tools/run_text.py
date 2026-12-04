@@ -7,6 +7,7 @@ Notes, and a deletion is still read back and waits for a "confirm" turn.
 
     python tools/run_text.py "open Spotify and play some music"
     python tools/run_text.py "trash the screenshots in my downloads" "confirm"
+    python tools/run_text.py "why did you stop using the qwen3 model?"
 """
 
 import os
@@ -17,14 +18,16 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from openai import OpenAI
 
-from conduit import config
+from conduit import config, retrieval
 from conduit.__main__ import show_trace
 from conduit.agent import Agent
 from conduit.gate import Gate
 
 show_trace()
 llm = OpenAI(base_url=f"{config.LLM_URL}/v1", api_key="ollama")
-agent = Agent(llm, Gate.load(asr_prompt=config.ASR_PROMPT))
+docs, docs_line = retrieval.open_index()
+print(docs_line)
+agent = Agent(llm, Gate.load(asr_prompt=config.ASR_PROMPT), docs=docs)
 
 for text in sys.argv[1:]:
     print(f"\n>>> {text}")

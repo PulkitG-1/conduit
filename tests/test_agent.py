@@ -16,6 +16,7 @@ from __future__ import annotations
 import pytest
 from fakes import TEST_GATE, Call, FakeMac, Model, calls, says
 
+from conduit import retrieval
 from conduit.agent import Agent, Reply, expected_steps, unbacked_claim
 
 
@@ -188,3 +189,89 @@ def test_timings_are_reported_per_call(turn) -> None:
                        calls(Call("playback", action="play")))
     assert len(reply.llm_ms) == 2 and len(reply.tool_ms) == 2
     assert all(ms >= 0 for ms in reply.llm_ms + reply.tool_ms)
+
+
+def passage(section: str, text: str) -> retrieval.Hit:
+    return retrieval.Hit(retrieval.Chunk("x:0", "ENGINEERING.md", section, text), 1.0, 0.7)
+
+
+HITS = [passage("Choosing the model", "The 1.5b model overfit the prompt."),
+        passage("Latency", "A simple command answers in 875 ms.")]
+
+
+class FakeDocs:
+    """A router with its answers fixed: questions with "why"/"how fast" are about the docs."""
+
+    def __init__(self, answerable: bool = True) -> None:
+        self.answerable, self.asked = answerable, list[str]()
+
+    def lookup(self, text: str) -> retrieval.Found | None:
+        self.asked.append(text)
+        if not text.startswith(("why", "how fast", "which vector")):
+            return None
+        return retrieval.Found(HITS, 0.1, self.answerable)
+
+
+@pytest.fixture
+def ask(mac: FakeMac):
+    def go(text: str, *script, docs: FakeDocs | None = None) -> tuple[Reply, Model, Agent]:
+        model = Model(*script)
+        agent = Agent(model, TEST_GATE, run=mac.run, preview=mac.preview,
+                      docs=docs or FakeDocs())
+        return agent.respond(text, 0.95), model, agent
+
+    return go
+
+
+class TestAnsweringFromDocuments:
+    """Questions about the user's documents never reach the tool loop."""
+
+    def test_a_cited_answer_is_said_without_its_citation(self, ask, mac) -> None:
+        reply, model, _ = ask("why not the smallest model", says("It overfit the prompt [1]."))
+        assert model.asked == 1 and mac.ran == []
+        assert (reply.text, reply.path) == ("It overfit the prompt [1].", "docs")
+        assert reply.speech == "It overfit the prompt."
+
+    def test_the_model_sees_the_passages_and_no_tools(self, ask) -> None:
+        seen = {}
+        model = Model(says("About 875 ms [2]."))
+        create = model.create
+
+        def spy(**kw):
+            seen.update(kw)
+            return create(**kw)
+
+        model.chat.completions.create = spy
+        Agent(model, TEST_GATE, docs=FakeDocs()).respond("how fast is a command", 0.95)
+        assert "tools" not in seen
+        assert "[2] (ENGINEERING.md > Latency)" in seen["messages"][-1]["content"]
+
+    def test_an_uncited_answer_is_not_trusted(self, ask) -> None:
+        reply, _, _ = ask("why not the smallest model",
+                          says("Smaller models are usually less accurate."))
+        assert (reply.text, reply.path) == (retrieval.NOT_FOUND, "docs_abstain")
+
+    def test_citing_a_passage_that_was_never_given_is_not_trusted(self, ask) -> None:
+        reply, _, _ = ask("how fast is it", says("About 875 ms [3]."))
+        assert reply.path == "docs_abstain"
+
+    def test_the_model_saying_the_passages_dont_answer_is_an_abstention(self, ask) -> None:
+        reply, _, _ = ask("which vector database", says(retrieval.NO_ANSWER))
+        assert (reply.text, reply.path) == (retrieval.NOT_FOUND, "docs_abstain")
+
+    def test_nothing_close_enough_costs_no_model_call(self, ask) -> None:
+        reply, model, _ = ask("which vector database", docs=FakeDocs(answerable=False))
+        assert model.asked == 0
+        assert (reply.text, reply.path) == (retrieval.NOT_FOUND, "docs_abstain")
+
+    def test_commands_still_go_to_the_tools(self, ask, mac) -> None:
+        reply, model, _ = ask("open Notes", calls(Call("open_app", name="Notes")))
+        assert (reply.text, reply.path, model.asked) == ("Opened Notes.", "fast", 1)
+
+    def test_a_pending_confirmation_is_never_routed(self, mac) -> None:
+        docs = FakeDocs()
+        agent = Agent(Model(calls(Call("trash_files", folder="Downloads", kind="screenshots"))),
+                      TEST_GATE, run=mac.run, preview=mac.preview, docs=docs)
+        agent.respond("trash the screenshots in my downloads", 0.95)
+        assert agent.respond("why", 0.95).path != "docs"
+        assert docs.asked == ["trash the screenshots in my downloads"]

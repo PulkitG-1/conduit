@@ -17,6 +17,7 @@ _EXTENSION = re.compile(
 # macOS names screenshots "Screenshot 2026-12-04 at 11.00.00" (older: "Screen Shot", 12-hour).
 _SCREENSHOT = re.compile(r"Screen ?shot \d{4}-\d{2}-\d{2} at \d{1,2}\.\d{2}\.\d{2}(?: [AP]M)?",
                          re.IGNORECASE)
+_CITATION = re.compile(r"\s*\[\d+(?:\s*,\s*\d+)*\]")
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'])")
 
 
@@ -29,8 +30,9 @@ def sentence(s: str) -> str:
 
 
 def for_ear(text: str) -> str:
-    """The version of ``text`` worth saying out loud."""
+    """The version of ``text`` worth saying out loud: no file names, no citation marks."""
     text = _SCREENSHOT.sub("a screenshot", text)
+    text = _CITATION.sub("", text)
     return _EXTENSION.sub("", text)
 
 
